@@ -26,10 +26,12 @@ internal class ScreenOverlay(context: Context, url: String) {
     }
     private var loaded = false
     private var visible = false
-    private var captureHidden = false
+    private var probing = true
+    private var viewport: ScreenViewport? = null
     private var closed = false
     private var contentWidth = 1
     private var contentHeight = 1
+    private val marker = View(context).apply { setBackgroundColor(Color.rgb(255, 0, 213)) }
     private val page = WebView(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
         settings.javaScriptEnabled = true
@@ -59,10 +61,14 @@ internal class ScreenOverlay(context: Context, url: String) {
         }
     }
 
+    private val params: WindowManager.LayoutParams
+
     init {
-        container.addView(page, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
+        container.addView(page, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
+        container.addView(marker, FrameLayout.LayoutParams(32, 32, Gravity.CENTER))
+        page.visibility = View.INVISIBLE
         container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitPage() }
-        val params = WindowManager.LayoutParams(
+        params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -90,9 +96,8 @@ internal class ScreenOverlay(context: Context, url: String) {
         page.loadUrl(url)
     }
 
-    val isVisible: Boolean get() = loaded && visible
-
-    fun fit(width: Int, height: Int) {
+    fun fit(width: Int, height: Int, viewport: ScreenViewport? = null) {
+        this.viewport = viewport
         contentWidth = width
         contentHeight = height
         fitPage()
@@ -101,11 +106,18 @@ internal class ScreenOverlay(context: Context, url: String) {
     private fun fitPage() {
         if (container.width == 0 || container.height == 0) return
         val scale = minOf(container.width.toFloat() / contentWidth, container.height.toFloat() / contentHeight)
-        val width = (contentWidth * scale).roundToInt().coerceAtLeast(1)
-        val height = (contentHeight * scale).roundToInt().coerceAtLeast(1)
-        val params = page.layoutParams
-        if (params.width == width && params.height == height) return
-        page.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
+        val region = viewport ?: ScreenViewport(0, 0, contentWidth, contentHeight)
+        val width = (region.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (region.height * scale).roundToInt().coerceAtLeast(1)
+        val left = ((container.width - contentWidth * scale) / 2 + region.left * scale).roundToInt()
+        val top = ((container.height - contentHeight * scale) / 2 + region.top * scale).roundToInt()
+        val current = page.layoutParams as FrameLayout.LayoutParams
+        if (current.width == width && current.height == height &&
+            current.leftMargin == left && current.topMargin == top) return
+        page.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.LEFT).apply {
+            leftMargin = left
+            topMargin = top
+        }
     }
 
     fun setVisible(show: Boolean) {
@@ -114,23 +126,17 @@ internal class ScreenOverlay(context: Context, url: String) {
     }
 
     private fun updateVisibility() {
-        container.visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
-        page.alpha = if (captureHidden) 0f else 1f
+        val showPage = !probing && loaded && visible
+        container.visibility = if (visible && (probing || loaded)) View.VISIBLE else View.INVISIBLE
+        marker.visibility = if (probing) View.VISIBLE else View.GONE
+        page.visibility = if (showPage) View.VISIBLE else View.INVISIBLE
     }
 
-    fun hideForCapture(onFrame: Runnable) {
-        if (Build.VERSION.SDK_INT >= 29 && container.isHardwareAccelerated) {
-            container.viewTreeObserver.registerFrameCommitCallback(onFrame)
-        } else {
-            container.postOnAnimation { container.postOnAnimation(onFrame) }
-        }
-        captureHidden = true
-        updateVisibility()
-        container.invalidate()
-    }
-
-    fun reveal() {
-        captureHidden = false
+    /** Once app-only capture is confirmed, keep the viewer out of subsequent display captures too. */
+    fun finishProbe() {
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_SECURE
+        windows.updateViewLayout(container, params)
+        probing = false
         updateVisibility()
     }
 

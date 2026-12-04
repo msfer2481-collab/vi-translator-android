@@ -58,21 +58,53 @@ class ScreenFrameTest {
                     override fun rgba() = packed
                 }
             }
-            val stride = width * 4 + 64
+            val captureWidth = width + 160
+            val stride = captureWidth * 4 + 64
             val plane = ByteBuffer.allocateDirect(stride * height)
             for (y in 0 until height) {
-                plane.position(y * stride)
+                plane.position(y * stride + 80 * 4)
                 plane.put(packed, y * width * 4, width * 4)
             }
-            plane.flip()
+            plane.clear()
+            val viewport = checkNotNull(ScreenViewport.detect(plane, stride, captureWidth, height))
+            assertEquals(fixture, ScreenViewport(80, 0, width, height), viewport)
             for (threaded in listOf(false, true)) {
                 val expected = receive(reference, threaded)
-                val actual = receive(ScreenFrame(plane, stride, width, height), threaded)
+                val actual = receive(ScreenFrame(plane, stride, viewport.width, viewport.height, viewport.left, viewport.top), threaded)
                 assertEquals(fixture, expected.second, actual.second)
                 assertEquals(fixture, expected.third, actual.third)
                 assertArrayEquals(fixture, expected.first, actual.first)
             }
         }
+    }
+
+    @Test fun gameWithoutSymmetricBarsKeepsItsOriginalDimensions() {
+        val width = 960
+        val height = 400
+        val plane = ByteBuffer.wrap(ByteArray(width * height * 4) { 80 })
+        assertEquals(ScreenViewport(0, 0, width, height), ScreenViewport.detect(plane, width * 4, width, height))
+    }
+
+    @Test fun portraitCaptureRecoversLandscapeGameAndDoesNotInterpretAFadeAsLayoutChange() {
+        val width = 320
+        val height = 640
+        val stride = width * 4
+        val plane = ByteBuffer.allocate(stride * height)
+        assertEquals(null, ScreenViewport.detect(plane, stride, width, height))
+        for (y in 230 until 410) for (x in 0 until width) plane.put(y * stride + x * 4, 70)
+        assertEquals(ScreenViewport(0, 230, 320, 180), ScreenViewport.detect(plane, stride, width, height))
+    }
+
+    @Test fun probeDistinguishesDisplayCompositingFromCleanGameFrames() {
+        val plane = ByteBuffer.allocate(24 * 12 * 4)
+        repeat(4) { assertFalse(ScreenViewport.containsProbe(plane, 96, 24, 12)) }
+        for (y in 4..8) for (x in 10..14) {
+            val p = y * 96 + x * 4
+            plane.put(p, 240.toByte())
+            plane.put(p + 1, 35)
+            plane.put(p + 2, 210.toByte())
+        }
+        assertTrue(ScreenViewport.containsProbe(plane, 96, 24, 12))
     }
 
     private fun receive(frame: Frame, threaded: Boolean): Triple<ByteArray, Int, Int> {

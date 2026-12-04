@@ -20,12 +20,14 @@ internal class ScreenFrame(
     rowStride: Int,
     override val width: Int,
     override val height: Int,
+    left: Int = 0,
+    top: Int = 0,
 ) : Frame, Snapshot {
     private val packed = ByteArray(width * height * 4)
 
     init {
         val rgba = pixels.duplicate()
-        val start = rgba.position()
+        val start = rgba.position() + top * rowStride + left * 4
         val limit = rgba.limit()
         val rowBytes = width * 4
         for (row in 0 until height) {
