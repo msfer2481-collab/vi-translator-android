@@ -91,11 +91,6 @@
                 android:value="Keeps a PS Remote Play stream of the user's own console and the home-network page for the user's TV alive while the screen is off, to translate game subtitles live" />
         </service>
 
-        <service
-            android:name=".screen.PhoneScreenService"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-
         <!-- the installer's answer to an update -->
         <receiver
             android:name=".UpdateReceiver"

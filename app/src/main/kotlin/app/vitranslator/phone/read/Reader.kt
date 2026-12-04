@@ -113,6 +113,9 @@ class Reader(private val core: Core) {
     private val previewWorker by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "reader-preview").apply { isDaemon = true } } }
     private val previewBusy = AtomicBoolean(false)
 
+    /** Advisory check for pull sources, so they can leave their overlay visible while the reader waits. */
+    internal fun readyForFrame(): Boolean = !busy.get() && SystemClock.elapsedRealtime() >= nextAt
+
     /**
      * A new frame (on the producer's thread). True when it was taken: it was copied before this
      * returns, so the producer can let the frame go either way.

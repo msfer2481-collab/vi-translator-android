@@ -1,5 +1,6 @@
 package app.vitranslator.phone.run
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -27,6 +28,8 @@ import app.vitranslator.phone.App
 import app.vitranslator.phone.Lang
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
+import app.vitranslator.phone.core.RustCore
+import app.vitranslator.phone.screen.PhoneScreenCapture
 import app.vitranslator.phone.read.BitmapFrame
 import app.vitranslator.phone.read.Reader
 import app.vitranslator.phone.ps.Ps5
@@ -42,6 +45,7 @@ import app.vitranslator.core.XboxHomeAction
 import app.vitranslator.core.XboxHomeWatch
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 
 /**
  * Translating: keeps the phone at it while its screen is off (PS5, Xbox) or on another app: the core's
@@ -49,7 +53,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * says so, with Stop.
  */
 class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
-    enum class Source { PS5, XBOX, CARD }
+    enum class Source { PS5, XBOX, CARD, PHONE_SCREEN }
 
     private val main = Handler(Looper.getMainLooper())
     private var wake: PowerManager.WakeLock? = null
@@ -63,6 +67,8 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
     private var card: app.vitranslator.phone.card.CardStream? = null
     private var cardAudio: app.vitranslator.phone.card.CardAudio? = null
     private var source: Source? = null
+    private var phoneScreen: PhoneScreenCapture? = null
+    internal val capturingPhoneScreen: Boolean get() = source == Source.PHONE_SCREEN
     /** the Remote Play stream's options (the core's Streaming settings), read as translating starts */
     @Volatile
     private var streamOptions = app.vitranslator.phone.read.StreamOptions()
@@ -82,7 +88,30 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_PHONE_SCREEN -> {
+                if (source != null) return START_NOT_STICKY
+                try {
+                    foreground(projecting = true, phone = true)
+                    val data = if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra<Intent>(EXTRA_DATA)
+                    }
+                    val capture = PhoneScreenCapture(this, onStopped = {
+                        Live.set(Live.State.ENDED, null)
+                        stopSelf()
+                    }, onFailure = ::phoneScreenFailed)
+                    phoneScreen = capture
+                    capture.authorize(Activity.RESULT_OK, checkNotNull(data))
+                    begin(Source.PHONE_SCREEN)
+                } catch (e: Exception) {
+                    phoneScreenFailed(e)
+                }
+                return START_NOT_STICKY
+            }
             ACTION_PROJECT -> {
+                if (source == Source.PHONE_SCREEN) return START_NOT_STICKY
                 foreground(true)
                 val code = intent.getIntExtra(EXTRA_CODE, 0)
                 @Suppress("DEPRECATION")
@@ -94,12 +123,13 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
             }
         }
         val s = Source.valueOf(intent?.getStringExtra(EXTRA_SOURCE) ?: Source.PS5.name)
+        if (s == Source.PHONE_SCREEN || source == Source.PHONE_SCREEN) return START_NOT_STICKY
         foreground(false, camera = s == Source.CARD)
         if (source == null) begin(s)
         return START_NOT_STICKY
     }
 
-    private fun foreground(projecting: Boolean, camera: Boolean = source == Source.CARD) {
+    private fun foreground(projecting: Boolean, camera: Boolean = source == Source.CARD, phone: Boolean = false) {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.notify_channel), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -109,13 +139,13 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
             // (the app's pink behind the icon in the notification list)
             .setColor(0xFFE0367F.toInt())
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.notify_text))
+            .setContentText(if (phone) T("Phone Screen") else getString(R.string.notify_text))
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stop).build())
             .build()
         if (Build.VERSION.SDK_INT >= 29) {
-            var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            var type = if (!phone && Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             if (projecting) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             // (the capture card is a camera: reading it with the screen off needs this type)
             if (camera && Build.VERSION.SDK_INT >= 30) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -133,22 +163,28 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
         source = s
         Live.set(Live.State.STARTING, null)
         val pm = getSystemService(PowerManager::class.java)
-        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vit:translate").apply { acquire(6 * 60 * 60 * 1000L) }
-        // Wi-Fi without power saving, also with the screen off. Android's low-latency lock (10+) only
-        // works while the app is in front with the screen on: on its own, the screen off put Wi-Fi back
-        // in power save, and a 1080p+ stream then came in bursts, late (Huawei P30, Android 10). The
-        // high-performance lock keeps it awake in the background (Android 13 and older; from 14 the
-        // system ignores it and keeps a foreground service's Wi-Fi up itself); low latency on top
-        // while the app is in front.
-        val wm = applicationContext.getSystemService(WifiManager::class.java)
-        @Suppress("DEPRECATION")
-        wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "vit:translate").apply { acquire() }
-        if (Build.VERSION.SDK_INT >= 29) wifiLowLatency = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "vit:translate-ll").apply { acquire() }
+        if (s != Source.PHONE_SCREEN) {
+            wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vit:translate").apply { acquire(6 * 60 * 60 * 1000L) }
+            // Wi-Fi without power saving, also with the screen off. Android's low-latency lock (10+) only
+            // works while the app is in front with the screen on: on its own, the screen off put Wi-Fi back
+            // in power save, and a 1080p+ stream then came in bursts, late (Huawei P30, Android 10). The
+            // high-performance lock keeps it awake in the background (Android 13 and older; from 14 the
+            // system ignores it and keeps a foreground service's Wi-Fi up itself); low latency on top
+            // while the app is in front.
+            val wm = applicationContext.getSystemService(WifiManager::class.java)
+            @Suppress("DEPRECATION")
+            wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "vit:translate").apply { acquire() }
+            if (Build.VERSION.SDK_INT >= 29) wifiLowLatency = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "vit:translate-ll").apply { acquire() }
+        }
 
         val prefs = Prefs(this)
-        Thread {
+        coreSetup.execute {
+            if (instance !== this) return@execute
             val core = App.core
             try {
+                if (s == Source.PHONE_SCREEN && core !is RustCore) {
+                    error(T("Phone Screen requires a build with the native translation core."))
+                }
                 // the language and the game: the settings' (the desktop's target_lang, and the game of the profile in use)
                 val c = org.json.JSONObject(core.configJson())
                 val profile = (0 until (c.optJSONArray("builtins")?.length() ?: 0)).map { c.getJSONArray("builtins").getJSONObject(it) } +
@@ -156,29 +192,44 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
                 val game = profile.firstOrNull { it.optString("id") == c.optString("profile") }?.optString("game")?.ifEmpty { null } ?: "gta6"
                 core.prepare(game, c.optString("target_lang").ifEmpty { "ar" })
                 streamOptions = app.vitranslator.phone.read.StreamOptions.from(c, prefs.streamLowLatency, app.vitranslator.phone.read.XboxAuto.height(this))
+                if (instance !== this) return@execute
                 core.startServer()
             } catch (e: Exception) {
                 Log.e(TAG, "core", e)
                 main.post {
+                    if (instance !== this) return@post
                     Live.set(Live.State.FAILED, e.message)
                     stopSelf()
                 }
-                return@Thread
+                return@execute
             }
-            val reader = Reader(core)
-            reader.power = getSystemService(PowerManager::class.java)
-            reader.options = streamOptions
-            App.reader = reader
             main.post {
-                if (source == null) return@post
+                if (instance !== this || source != s) return@post
+                val reader = Reader(core)
+                reader.power = pm
+                reader.options = streamOptions
+                App.reader = reader
                 when (s) {
+                    Source.PHONE_SCREEN -> try {
+                        val url = checkNotNull(core.localViewerUrl()) { T("The translation overlay could not be opened.") }
+                        checkNotNull(phoneScreen).start(reader, url)
+                        Live.set(Live.State.READING, null)
+                    } catch (e: Exception) {
+                        phoneScreenFailed(e)
+                    }
                     Source.PS5 -> startPs(prefs)
                     Source.CARD -> startCard(prefs)
                     // (Microsoft's web player gives the frames itself, XboxActivity; else the app's own stream)
                     Source.XBOX -> if (prefs.xboxWebPlayer) Live.set(Live.State.READING, null) else startXbox(prefs)
                 }
             }
-        }.start()
+        }
+    }
+
+    private fun phoneScreenFailed(e: Exception) {
+        Log.w(TAG, "Phone Screen capture stopped", e)
+        Live.set(Live.State.FAILED, e.message ?: T("Phone Screen capture stopped."))
+        stopSelf()
     }
 
     private fun startPs(prefs: Prefs) {
@@ -390,6 +441,8 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
 
     override fun onDestroy() {
         instance = null
+        phoneScreen?.close()
+        phoneScreen = null
         stopProjection()
         stream?.stop()
         stream = null
@@ -424,6 +477,8 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
         private const val CHANNEL = "translating"
         private const val NOTIFICATION = 1
         private const val ACTION_STOP = "app.vitranslator.phone.STOP"
+        private val coreSetup = Executors.newSingleThreadExecutor()
+        private const val ACTION_PHONE_SCREEN = "app.vitranslator.phone.PHONE_SCREEN"
         private const val ACTION_PROJECT = "app.vitranslator.phone.PROJECT"
         private const val EXTRA_SOURCE = "source"
         private const val EXTRA_CODE = "code"
@@ -441,6 +496,12 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
 
         fun start(c: Context, source: Source) {
             c.startForegroundService(Intent(c, TranslateService::class.java).putExtra(EXTRA_SOURCE, source.name))
+        }
+
+        fun startPhoneScreen(c: Context, consent: Intent) {
+            c.startForegroundService(
+                Intent(c, TranslateService::class.java).setAction(ACTION_PHONE_SCREEN).putExtra(EXTRA_DATA, consent),
+            )
         }
 
         fun project(c: Context, code: Int, data: Intent, rect: Rect) {

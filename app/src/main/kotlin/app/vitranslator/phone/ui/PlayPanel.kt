@@ -1,6 +1,5 @@
 package app.vitranslator.phone.ui
 
-import app.vitranslator.phone.screen.PhoneScreenService
 import android.app.Dialog
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
@@ -288,10 +287,11 @@ class PlayPanel(h: Host) : Panel(h) {
         }
         profileChip.text = cfg.activeProfile()?.optString("name").orEmpty().ifEmpty { T("Game profile") }
         val console = Prefs(h.act).console
-        stage.visibility = if (console == "phone") View.GONE else View.VISIBLE
+        // Do not mirror the in-app preview back into full-display capture.
+        stage.visibility = if (TranslateService.instance?.capturingPhoneScreen == true) View.GONE else View.VISIBLE
         startNote.text = when {
             console == "phone" -> Live.detail?.takeIf { Live.state == Live.State.FAILED }
-                ?: T("Open the game after granting screen access. Stop here or from the Phone Screen notification.")
+                ?: T("Choose the game in Android’s sharing dialog, or open it after sharing the screen.")
             console == "xbox" && Prefs(h.act).xboxWebPlayer -> T("Xbox: Microsoft's Remote Play player opens; keep the phone's screen on while playing.")
             console == "xbox" -> T("Keep VI Translator open while playing (with an Xbox the screen can be off).")
             console == "ps5" -> T("Keep VI Translator open while playing (with a PS5 the screen can be off).")
@@ -329,10 +329,12 @@ class PlayPanel(h: Host) : Panel(h) {
                     // (why it stopped, in full: the status line above is one line)
                     Live.state == Live.State.FAILED && !detail.isNullOrBlank() -> T("Stopped: {reason}", "reason" to detail)
                     Live.state == Live.State.IDLE || Live.state == Live.State.ENDED || Live.state == Live.State.FAILED ->
-                        T("Press Start translating: the picture shows here once the console is connected.")
+                        if (Prefs(h.act).console == "phone") T("Start translating to share a game or your screen.")
+                        else T("Press Start translating: the picture shows here once the console is connected.")
                     // (the capture card: which way it's being read)
                     Live.state == Live.State.CONNECTING && !detail.isNullOrBlank() -> detail
-                    else -> T("Waiting for the console's picture…")
+                    else -> if (Prefs(h.act).console == "phone") T("Waiting for the shared picture…")
+                        else T("Waiting for the console's picture…")
                 }
                 val color = if (Live.state == Live.State.FAILED && !detail.isNullOrBlank()) 0xffff8a80.toInt() else 0xffa193b5.toInt()
                 stageMsg.addView(k.text(msg, k.base - 1.5f, color).apply { gravity = Gravity.CENTER; setPadding(k.dp(20), k.dp(4), k.dp(20), 0) })
@@ -403,10 +405,6 @@ class PlayPanel(h: Host) : Panel(h) {
             else -> ""
         }
         glance.addView(glanceLine(R.drawable.ic_source, T("Picture source"), source + if (sourceNote.isEmpty()) "" else " · $sourceNote") { h.go("source") })
-        if (console == "phone") {
-            glance.addView(glanceLine(R.drawable.ic_translator, T("Language"), T("Arabic · On-device")) { h.go("translator") })
-            return
-        }
         val lang = langs.firstOrNull { it.code == cfg.str("target_lang", "ar") }
         val engine = Schema.engineName(cfg.str("engine", "local"))
         glance.addView(glanceLine(R.drawable.ic_translator, T("Language"), (lang?.name ?: cfg.str("target_lang")) + " · " + engine) { h.go("translator") })
@@ -532,7 +530,7 @@ class PlayPanel(h: Host) : Panel(h) {
     private fun startOrStop() {
         val running = Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
         if (running) {
-            if (PhoneScreenService.running) PhoneScreenService.stop(h.act) else TranslateService.stop(h.act)
+            TranslateService.stop(h.act)
             return
         }
         when (Prefs(h.act).console) {

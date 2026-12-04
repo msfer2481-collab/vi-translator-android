@@ -48,17 +48,22 @@ draws it over the game. The TV keeps showing the console's own HDMI picture at f
 
 ## Phone Screen
 
-Choose **Source → Phone Screen**, then **Play → Start translating**. Allow VI Translator
-to display over other apps and share your entire screen when Android asks. Open the
-game or app you want to read. English text is recognized by the bundled ML Kit OCR
-and translated into Arabic on the device. The first session needs network access to
-download the Arabic model. You can also download Arabic from **Translator** first.
+Choose **Source → Phone Screen** and allow VI Translator to display over other apps.
+Pick the game in Android's screen-sharing dialog when single-app sharing is available.
+Older Android versions offer full-screen sharing. You can start another session from Play.
 
-The overlay follows the detected text without taking touch input. **Automatic**
-follows the phone's rotation. **Portrait** and **Landscape** pause capture in the
-other orientation. Stop from **Play**, the Phone Screen notification, or Android's
-screen-sharing controls. Android may hide overlays over sensitive apps and returns
-blank content for protected windows.
+Phone Screen feeds the shared translation reader and requires a build with the native
+core. Set the game profile, read areas, language and translation service the same way
+you do for the console sources. The overlay uses the core's original viewer and
+passes touches through. It is fitted to the captured aspect ratio on the display.
+Android supplies the selected app's capture size and visibility on supported versions
+but does not expose the app's display position to MediaProjection. For correct overlay
+placement, use a full-screen game rather than split-screen or a floating window.
+
+**Automatic** follows the captured content. **Portrait** and **Landscape** pause
+capture in the other orientation. Stop from **Play**, the translation notification,
+or Android's screen-sharing controls. Android may hide overlays over sensitive apps
+and returns blank content for protected windows.
 
 The **Build** workflow publishes a signed debug APK as the
 `vi-translator-android-debug` artifact. Download and extract it from the workflow run
