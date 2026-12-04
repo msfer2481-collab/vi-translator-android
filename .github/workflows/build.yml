@@ -3,8 +3,9 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/phone-screen]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -48,7 +49,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build protobuf-compiler python3-protobuf
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" "build-tools;36.0.0" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: The chiaki-ng, libusb and libuvc commits
@@ -74,7 +75,12 @@ jobs:
             echo "::error::app/src/main/kotlin/app/vitranslator/core/vi_translator_ffi.kt differs from the core's at native/core.ref: commit the copied file"; exit 1; }
 
       - name: Tests and the debug APK
-        run: ./gradlew --no-daemon testGithubDebugUnitTest assembleDebug lintGithubDebug lintPlayDebug -PrequireNative
+        run: ./gradlew --no-daemon testGithubDebugUnitTest testPlayDebugUnitTest assembleDebug lintGithubDebug lintPlayDebug -PrequireNative
+
+      - name: Verify the installable APK
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify \
+            app/build/outputs/apk/github/debug/app-github-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:

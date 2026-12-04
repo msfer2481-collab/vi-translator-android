@@ -46,6 +46,25 @@ draws it over the game. The TV keeps showing the console's own HDMI picture at f
 3. **Game and language**, then **Start translating**. Keep the app open while playing (the phone's
    screen can be off; Microsoft's web player, if chosen instead, needs it on).
 
+## Phone Screen
+
+Choose **Source → Phone Screen**, then **Play → Start translating**. Allow VI Translator
+to display over other apps and share your entire screen when Android asks. Open the
+game or app you want to read. English text is recognized by the bundled ML Kit OCR
+and translated into Arabic on the device. The first session needs network access to
+download the Arabic model. You can also download Arabic from **Translator** first.
+
+The overlay follows the detected text without taking touch input. **Automatic**
+follows the phone's rotation. **Portrait** and **Landscape** pause capture in the
+other orientation. Stop from **Play**, the Phone Screen notification, or Android's
+screen-sharing controls. Android may hide overlays over sensitive apps and returns
+blank content for protected windows.
+
+The **Build** workflow publishes a signed debug APK as the
+`vi-translator-android-debug` artifact. Download and extract it from the workflow run
+on GitHub, then open `app-github-debug.apk` on the phone. Android requires the same
+signing key to install it as an update over an existing copy.
+
 ## Build
 
 The PS Remote Play library (chiaki-ng, in `third-party/chiaki-ng`, a submodule pinned to a release)

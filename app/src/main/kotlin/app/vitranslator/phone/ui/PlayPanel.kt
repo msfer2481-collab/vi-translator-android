@@ -1,5 +1,6 @@
 package app.vitranslator.phone.ui
 
+import app.vitranslator.phone.screen.PhoneScreenService
 import android.app.Dialog
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
@@ -33,6 +34,7 @@ import app.vitranslator.phone.xbox.XboxActivity
 class PlayPanel(h: Host) : Panel(h) {
     private val start: TextView
     private val startNote: TextView
+    private val stage: FrameLayout
     private val preview = PreviewView(k, cfg)
     private val stageMsg: LinearLayout
     private val stats: TextView
@@ -44,14 +46,16 @@ class PlayPanel(h: Host) : Panel(h) {
      * this phone, transparent (game pages included). Touches go through to the picture.
      */
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    private val tvPage = android.webkit.WebView(h.act).apply {
-        setBackgroundColor(Color.TRANSPARENT)
-        settings.javaScriptEnabled = true
-        overlaySizes(settings)
-        isClickable = false
-        isFocusable = false
-        visibility = View.GONE
-    }
+    private val tvPage = if (android.webkit.WebView.getCurrentWebViewPackage() != null) {
+        android.webkit.WebView(h.act).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            settings.javaScriptEnabled = true
+            overlaySizes(settings)
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+    } else null
     private var overlayUrl: String? = null
 
     /** the stream's video as it plays ([app.vitranslator.phone.ps.VideoOut]), under the preview */
@@ -149,7 +153,7 @@ class PlayPanel(h: Host) : Panel(h) {
             k.iconButton(R.drawable.ic_fullscreen, T("Full screen")) { fullScreen() },
             gap = 8,
         )
-        val stage = FrameLayout(h.act).apply {
+        stage = FrameLayout(h.act).apply {
             background = k.round(k.stage, 22, k.line)
             clipToOutline = true
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
@@ -158,7 +162,7 @@ class PlayPanel(h: Host) : Panel(h) {
             addView(preview, FrameLayout.LayoutParams(-1, -2))
             // (sized to the picture, not to the stage: a page stretched to "match parent" in a stage
             // that wraps its content keeps the size it had in landscape)
-            addView(tvPage, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
+            tvPage?.let { addView(it, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START)) }
             addView(stageMsg, FrameLayout.LayoutParams(-1, -1))
             addView(stats, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
             addView(streamLine, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(0, 0, k.dp(100), 0) })
@@ -170,7 +174,7 @@ class PlayPanel(h: Host) : Panel(h) {
         preview.videoChanged = { stageMessage() }
         pinOver(video, preview)
         showVideo(video) { fullDialog == null }
-        pinOver(tvPage, preview)
+        tvPage?.let { pinOver(it, preview) }
         add(stage)
 
         // ---- what is happening: the state, its title, then the source, the translator and the read areas
@@ -243,7 +247,7 @@ class PlayPanel(h: Host) : Panel(h) {
 
     override fun refresh() {
         langs = App.core.languages()
-        if (overlayUrl == null) h.io {
+        if (overlayUrl == null && tvPage != null) h.io {
             val url = App.core.localViewerUrl()
             if (url != null) h.ui {
                 overlayUrl = url
@@ -284,7 +288,10 @@ class PlayPanel(h: Host) : Panel(h) {
         }
         profileChip.text = cfg.activeProfile()?.optString("name").orEmpty().ifEmpty { T("Game profile") }
         val console = Prefs(h.act).console
+        stage.visibility = if (console == "phone") View.GONE else View.VISIBLE
         startNote.text = when {
+            console == "phone" -> Live.detail?.takeIf { Live.state == Live.State.FAILED }
+                ?: T("Open the game after granting screen access. Stop here or from the Phone Screen notification.")
             console == "xbox" && Prefs(h.act).xboxWebPlayer -> T("Xbox: Microsoft's Remote Play player opens; keep the phone's screen on while playing.")
             console == "xbox" -> T("Keep VI Translator open while playing (with an Xbox the screen can be off).")
             console == "ps5" -> T("Keep VI Translator open while playing (with a PS5 the screen can be off).")
@@ -387,6 +394,7 @@ class PlayPanel(h: Host) : Panel(h) {
             "ps5" -> if (ps != null) "PlayStation 5 · ${ps.nickname.ifEmpty { ps.host }}" else T("PlayStation 5 (not linked yet)")
             "xbox" -> "Xbox"
             "card" -> T("Capture card")
+            "phone" -> T("Phone Screen")
             else -> T("Not chosen yet")
         }
         val sourceNote = when {
@@ -395,6 +403,10 @@ class PlayPanel(h: Host) : Panel(h) {
             else -> ""
         }
         glance.addView(glanceLine(R.drawable.ic_source, T("Picture source"), source + if (sourceNote.isEmpty()) "" else " · $sourceNote") { h.go("source") })
+        if (console == "phone") {
+            glance.addView(glanceLine(R.drawable.ic_translator, T("Language"), T("Arabic · On-device")) { h.go("translator") })
+            return
+        }
         val lang = langs.firstOrNull { it.code == cfg.str("target_lang", "ar") }
         val engine = Schema.engineName(cfg.str("engine", "local"))
         glance.addView(glanceLine(R.drawable.ic_translator, T("Language"), (lang?.name ?: cfg.str("target_lang")) + " · " + engine) { h.go("translator") })
@@ -513,17 +525,18 @@ class PlayPanel(h: Host) : Panel(h) {
 
     override fun close() {
         fullDialog?.dismiss()
-        tvPage.destroy()
+        tvPage?.destroy()
     }
 
     // ---- start / stop (the phone connects to the console; the desktop reads a window)
     private fun startOrStop() {
         val running = Live.state in listOf(Live.State.STARTING, Live.State.CONNECTING, Live.State.READING)
         if (running) {
-            TranslateService.stop(h.act)
+            if (PhoneScreenService.running) PhoneScreenService.stop(h.act) else TranslateService.stop(h.act)
             return
         }
         when (Prefs(h.act).console) {
+            "phone" -> (h.act as MainActivity).requestPhoneScreen()
             "ps5" -> TranslateService.start(h.act, TranslateService.Source.PS5)
             "xbox" -> if (Prefs(h.act).xboxWebPlayer) XboxActivity.open(h.act) else TranslateService.start(h.act, TranslateService.Source.XBOX)
             // (the card is a camera to Android: its permission first, then MainActivity starts it)
@@ -642,7 +655,7 @@ class PlayPanel(h: Host) : Panel(h) {
         // As on the desktop: the translations over the picture are the core's own drawing (its TV page:
         // game pages, menus, the map and the buttons as well as the lines), the same size as the picture.
         // (asked here too: the Play tab's copy comes later, from its first refresh)
-        val url = overlayUrl ?: App.core.localViewerUrl()
+        val url = if (tvPage != null) overlayUrl ?: App.core.localViewerUrl() else null
         val big = PreviewView(k, cfg).apply {
             picture = preview.picture
             shown = preview.shown

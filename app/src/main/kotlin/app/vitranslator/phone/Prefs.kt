@@ -1,15 +1,21 @@
 package app.vitranslator.phone
 
 import android.content.Context
+import app.vitranslator.phone.screen.ScreenOrientation
 
 /** The user's choices, kept across runs. */
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
-    /** "ps5" or "xbox" ("" until chosen) */
+    /** "ps5", "xbox", "card" or "phone" ("" until chosen). */
     var console: String
         get() = p.getString("console", "") ?: ""
         set(v) = p.edit().putString("console", v).apply()
+
+    internal var phoneScreenOrientation: ScreenOrientation
+        get() = ScreenOrientation.entries.firstOrNull { it.name == p.getString("phone_screen_orientation", null) }
+            ?: ScreenOrientation.AUTO
+        set(v) = p.edit().putString("phone_screen_orientation", v.name).apply()
 
     var game: String
         get() = p.getString("game", "gta6") ?: "gta6"

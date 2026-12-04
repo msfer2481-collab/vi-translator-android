@@ -22,14 +22,18 @@ class MlKitRecognizer : Recognizer {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bgra, 0, width * height * 4))
         return try {
-            // (the first call loads the model: it may take a few seconds)
-            wordsOf(Tasks.await(client.process(InputImage.fromBitmap(bmp, 0)), 20, TimeUnit.SECONDS))
-        } catch (e: Exception) {
-            Log.w("MlKitRecognizer", "text recognition failed: $e")
-            emptyList()
+            recognizeBitmap(bmp).orEmpty()
         } finally {
             bmp.recycle()
         }
+    }
+
+    /** The caller owns the bitmap and keeps it alive for the synchronous recognition call. */
+    fun recognizeBitmap(bitmap: Bitmap): List<Word>? = try {
+        wordsOf(Tasks.await(client.process(InputImage.fromBitmap(bitmap, 0)), 20, TimeUnit.SECONDS))
+    } catch (e: Exception) {
+        Log.w("MlKitRecognizer", "text recognition failed: $e")
+        null
     }
 
     fun close() {

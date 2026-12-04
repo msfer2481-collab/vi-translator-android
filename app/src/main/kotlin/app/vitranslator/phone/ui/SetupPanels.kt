@@ -1,5 +1,8 @@
 package app.vitranslator.phone.ui
 
+import app.vitranslator.phone.screen.PhoneScreenService
+import app.vitranslator.phone.screen.ScreenOrientation
+import app.vitranslator.phone.run.TranslateService
 import android.content.Intent
 import android.graphics.Color
 import android.view.View
@@ -40,7 +43,11 @@ class SourcePanel(h: Host) : Panel(h) {
             addView(consoleTile("xbox", R.drawable.ic_source, "Xbox", prefs.console == "xbox"), LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(10) })
             addView(consoleTile("card", R.drawable.ic_camera, T("Capture card"), prefs.console == "card"), LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = k.dp(10) })
         })
+        add(consoleTile("phone", R.drawable.ic_fullscreen, T("Phone Screen"), prefs.console == "phone").apply {
+            layoutParams = lp(10)
+        })
         val about = when (prefs.console) {
+            "phone" -> T("Translate English text into Arabic over other apps. Choose the entire screen when Android asks what to share.")
             "ps5" -> T("PS Remote Play: the phone streams the PS5's picture to read it (no sound). Works with the phone's screen off.")
             "xbox" -> if (prefs.xboxWebPlayer) T("Microsoft's Remote Play player, in the app. Keep the phone's screen on while playing.") else T("Xbox Remote Play: the phone streams the Xbox's picture to read it (no sound). Works with the phone's screen off.")
             "card" -> T("Any console: its HDMI goes into a USB capture card plugged into the phone. Works with the phone's screen off.")
@@ -50,7 +57,20 @@ class SourcePanel(h: Host) : Panel(h) {
         if (prefs.console == "ps5") ps5Setup()
         if (prefs.console == "xbox") xboxSetup()
         if (prefs.console == "card") cardSetup() else stopWatchingCard()
-        fold("timing", R.drawable.ic_refresh, T("Timing")) { timing() }
+        if (prefs.console == "phone") {
+            val orientations = listOf(
+                ScreenOrientation.AUTO.name to T("Automatic"),
+                ScreenOrientation.PORTRAIT.name to T("Portrait"),
+                ScreenOrientation.LANDSCAPE.name to T("Landscape"),
+            )
+            add(k.section(T("Screen orientation")))
+            add(k.select(orientations, prefs.phoneScreenOrientation.name, T("Screen orientation")) {
+                prefs.phoneScreenOrientation = ScreenOrientation.valueOf(it)
+                refresh()
+            })
+        } else {
+            fold("timing", R.drawable.ic_refresh, T("Timing")) { timing() }
+        }
         if (prefs.console == "ps5" || (prefs.console == "xbox" && !prefs.xboxWebPlayer)) fold("streaming", R.drawable.ic_source, T("Streaming")) { streaming(prefs) }
     }
 
@@ -93,6 +113,8 @@ class SourcePanel(h: Host) : Panel(h) {
         contentDescription = name
         setOnClickListener {
             if (Prefs(h.act).console != id) {
+                if (PhoneScreenService.running) PhoneScreenService.stop(h.act)
+                if (id == "phone" && TranslateService.instance != null) TranslateService.stop(h.act)
                 Prefs(h.act).console = id
                 refresh()
             }

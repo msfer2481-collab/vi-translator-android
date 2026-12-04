@@ -1,5 +1,11 @@
 package app.vitranslator.phone.ui
 
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
+import app.vitranslator.phone.screen.PhoneScreenService
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -416,6 +422,7 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         // (the card: what's being tried shows on Home's picture)
         Live.State.CONNECTING -> (if (Prefs(this).console == "card") T("Opening the capture card…") else T("Connecting to the PS5…")) to k.warn
         Live.State.READING -> when {
+            PhoneScreenService.running -> (Live.detail ?: T("Translating")) to k.ok
             Live.cantDisplay -> T("The PS5 is showing something Remote Play can't stream") to k.ok
             Live.xboxHome -> T("Paused while the Xbox shows Home (so the game keeps HDR and Atmos)") to k.warn
             else -> (coreStatus ?: T("Translating")) to k.ok
@@ -517,10 +524,39 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         if (loaded) debugOptions(intent)
     }
 
+    @Suppress("DEPRECATION")
+    internal fun requestPhoneScreen() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, T("Allow VI Translator to display over other apps."), Toast.LENGTH_LONG).show()
+            startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+                ASK_SCREEN_OVERLAY,
+            )
+            return
+        }
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        val capture = if (Build.VERSION.SDK_INT >= 34) {
+            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else manager.createScreenCaptureIntent()
+        startActivityForResult(capture, ASK_PHONE_SCREEN)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        panel?.result(requestCode, resultCode, data)
+        when (requestCode) {
+            ASK_SCREEN_OVERLAY -> if (Settings.canDrawOverlays(this) && Prefs(this).console == "phone") requestPhoneScreen()
+            ASK_PHONE_SCREEN -> if (resultCode == RESULT_OK && data != null && Prefs(this).console == "phone") {
+                try {
+                    PhoneScreenService.start(this, data)
+                } catch (e: IllegalStateException) {
+                    Toast.makeText(this, T("Open VI Translator and start Phone Screen again."), Toast.LENGTH_LONG).show()
+                } catch (e: SecurityException) {
+                    Toast.makeText(this, T("Screen capture permission is needed."), Toast.LENGTH_LONG).show()
+                }
+            }
+            else -> panel?.result(requestCode, resultCode, data)
+        }
     }
 
     companion object {
@@ -535,6 +571,8 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
 
         /** the camera's permission asked before a USB capture card's (Source › Allow USB access) */
         const val ASK_CAMERA_USB = 5
+        private const val ASK_SCREEN_OVERLAY = 61
+        private const val ASK_PHONE_SCREEN = 62
     }
 }
 
