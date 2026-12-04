@@ -18,7 +18,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
-import android.widget.Toast
 import app.vitranslator.phone.ui.T
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.read.Reader
@@ -85,15 +84,14 @@ internal class PhoneScreenCapture(
     }
 
     fun start(reader: Reader, viewerUrl: String) {
+        check(Build.VERSION.SDK_INT >= 34) {
+            T("Phone Screen needs an Android version that can share a single app.")
+        }
         val displayContext = context.createDisplayContext(checkNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY)))
         val windowContext = if (Build.VERSION.SDK_INT >= 30) {
             displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
         } else displayContext
-        if (Build.VERSION.SDK_INT >= 34) {
-            overlay = ScreenOverlay(windowContext, viewerUrl)
-        } else {
-            disableOverlay()
-        }
+        overlay = ScreenOverlay(windowContext, viewerUrl)
         this.reader = reader
         configureDisplay()
         schedule(0)
@@ -205,9 +203,7 @@ internal class PhoneScreenCapture(
         source.acquireLatestImage()?.use { image ->
             val plane = image.planes.single()
             if (ScreenViewport.containsProbe(plane.buffer, plane.rowStride, image.width, image.height)) {
-                lastFrame = null
-                disableOverlay()
-                return
+                error(T("Restart Phone Screen and select a single app instead of sharing the whole screen."))
             }
             probeSawFrame = true
             storeFrame(image)
@@ -216,14 +212,9 @@ internal class PhoneScreenCapture(
             overlay?.finishProbe()
             probeFinished = true
         }
-        if (now >= probeUntil + 2000 && !probeSawFrame) disableOverlay()
-    }
-
-    private fun disableOverlay() {
-        overlay?.close()
-        overlay = null
-        probeFinished = true
-        Toast.makeText(context, T("For translation over the game, restart Phone Screen and share a single app. The Play and TV viewers are still available."), Toast.LENGTH_LONG).show()
+        check(now < probeUntil + 2000 || probeSawFrame) {
+            T("Phone Screen did not receive a frame from the shared app.")
+        }
     }
 
     private fun readFrame(source: ImageReader) {
