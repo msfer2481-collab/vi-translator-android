@@ -26,6 +26,7 @@ internal class ScreenOverlay(context: Context) : View(context) {
         color = 0xe6141414.toInt()
     }
     private var size = Rect()
+    private var suppressDrawing = false
     var lines: List<ScreenLine> = emptyList()
         private set
 
@@ -58,15 +59,22 @@ internal class ScreenOverlay(context: Context) : View(context) {
         lines = results
         size = display
         reveal()
+    }
+
+    fun hideForCapture(onFrame: () -> Unit) {
+        suppressDrawing = true
+        if (Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated) {
+            viewTreeObserver.registerFrameCommitCallback(onFrame)
+        } else {
+            postOnAnimation { postOnAnimation(onFrame) }
+        }
         invalidate()
     }
 
-    fun hideForCapture() {
-        visibility = INVISIBLE
-    }
-
     fun reveal() {
+        suppressDrawing = false
         visibility = if (lines.isEmpty()) INVISIBLE else VISIBLE
+        invalidate()
     }
 
     fun close() {
@@ -75,6 +83,7 @@ internal class ScreenOverlay(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (suppressDrawing) return
         getLocationOnScreen(origin)
         for (line in lines) {
             val bounds = line.bounds.atDisplay(size.width(), size.height(), origin[0] - size.left, origin[1] - size.top)

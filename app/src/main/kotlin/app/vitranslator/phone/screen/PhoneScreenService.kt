@@ -81,6 +81,7 @@ internal class PhoneScreenService : Service(), DisplayManager.DisplayListener {
     private var unchangedReads = 0
     private var attached = false
     private var generation = 0
+    private var captureRequestedAt = 0L
     private var started = false
     private var failed = false
     private var lastNotice: String? = null
@@ -155,6 +156,7 @@ internal class PhoneScreenService : Service(), DisplayManager.DisplayListener {
         density = metrics.densityDpi
         generation++
         main.removeCallbacks(read)
+        captureRequestedAt = 0
         previousFrame = null
         unchangedReads = 0
         overlay?.show(emptyList())
@@ -224,16 +226,23 @@ internal class PhoneScreenService : Service(), DisplayManager.DisplayListener {
             checkModel()
             return
         }
-        if (overlay?.lines.isNullOrEmpty()) {
+        val screen = overlay
+        if (screen == null || screen.lines.isEmpty()) {
             readFrame()
             return
         }
-        // Drop queued images and let the compositor hide the overlay before taking the next one.
-        // Keeping a secure full-screen window here would also black out the text beneath it.
-        overlay?.hideForCapture()
+        // Keep the window attached and draw it empty so the compositor can produce a clean frame.
         source.acquireLatestImage()?.close()
+        val requestedAt = System.nanoTime()
+        captureRequestedAt = requestedAt
         main.removeCallbacks(read)
-        main.postDelayed(read, CLEAN_FRAME_MS)
+        main.postDelayed(read, CLEAN_FRAME_FALLBACK_MS)
+        screen.hideForCapture {
+            if (!stopped && captureRequestedAt == requestedAt) {
+                main.removeCallbacks(read)
+                main.postDelayed(read, if (Build.VERSION.SDK_INT >= 29) CLEAN_FRAME_MS else LEGACY_CLEAN_FRAME_MS)
+            }
+        }
     }
 
     private fun checkModel() {
@@ -268,10 +277,14 @@ internal class PhoneScreenService : Service(), DisplayManager.DisplayListener {
     private fun readFrame() {
         val source = reader ?: return
         val buffer = pixels ?: return
+        val requestedAt = captureRequestedAt
+        captureRequestedAt = 0
         var frame: Bitmap? = null
         var fingerprint: Long? = null
         try {
             source.acquireLatestImage()?.use { image ->
+                // A recent timestamp in the system clock domain lets us reject queued pre-hide frames.
+                if (requestedAt != 0L && image.timestamp in (requestedAt - 5_000_000_000L) until requestedAt) return@use
                 val plane = image.planes.single()
                 check(plane.pixelStride == 4)
                 val checksum = copyScreenPixels(plane.buffer, buffer, image.width * 4, plane.rowStride, image.height)
@@ -379,7 +392,9 @@ internal class PhoneScreenService : Service(), DisplayManager.DisplayListener {
         private const val STOP = "stop_phone_screen"
         private const val ARABIC = "ar"
         private const val SAMPLE_MS = 750L
-        private const val CLEAN_FRAME_MS = 85L
+        private const val CLEAN_FRAME_MS = 65L
+        private const val LEGACY_CLEAN_FRAME_MS = 170L
+        private const val CLEAN_FRAME_FALLBACK_MS = 400L
 
         var running = false
             private set
