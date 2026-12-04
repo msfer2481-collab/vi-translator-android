@@ -58,9 +58,14 @@ class Cfg(private val core: Core) {
         if (now) flush() else main.postDelayed(saveNow, 400)
     }
 
-    fun flush() {
+    fun flush() = flush(null)
+
+    internal fun flush(afterSave: ((Boolean) -> Unit)?) {
         main.removeCallbacks(saveNow)
-        if (dirty.isEmpty()) return
+        if (dirty.isEmpty()) {
+            if (afterSave != null) io.execute { main.post { afterSave(true) } }
+            return
+        }
         val patch = JSONObject()
         for (k in dirty) patch.put(k, c.opt(k) ?: JSONObject.NULL)
         dirty.clear()
@@ -73,7 +78,10 @@ class Cfg(private val core: Core) {
                 Log.w("Cfg", "save failed", e)
                 false
             }
-            main.post { saved?.invoke(ok) }
+            main.post {
+                saved?.invoke(ok)
+                afterSave?.invoke(ok)
+            }
         }
     }
 

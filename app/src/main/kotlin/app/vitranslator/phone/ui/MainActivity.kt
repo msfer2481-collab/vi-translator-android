@@ -543,12 +543,19 @@ class MainActivity : Activity(), Live.Watcher, CoreListener, Host {
         when (requestCode) {
             ASK_SCREEN_OVERLAY -> if (Settings.canDrawOverlays(this) && Prefs(this).console == "phone") requestPhoneScreen()
             ASK_PHONE_SCREEN -> if (resultCode == RESULT_OK && data != null && Prefs(this).console == "phone") {
-                try {
-                    TranslateService.startPhoneScreen(this, data)
-                } catch (e: IllegalStateException) {
-                    Toast.makeText(this, T("Open VI Translator and start Phone Screen again."), Toast.LENGTH_LONG).show()
-                } catch (e: SecurityException) {
-                    Toast.makeText(this, T("Screen capture permission is needed."), Toast.LENGTH_LONG).show()
+                cfg.flush { saved ->
+                    if (isFinishing || isDestroyed || Prefs(this).console != "phone") return@flush
+                    if (!saved) {
+                        Toast.makeText(this, T("Could not save the game profile."), Toast.LENGTH_LONG).show()
+                        return@flush
+                    }
+                    try {
+                        TranslateService.startPhoneScreen(this, data)
+                    } catch (e: IllegalStateException) {
+                        Toast.makeText(this, T("Open VI Translator and start Phone Screen again."), Toast.LENGTH_LONG).show()
+                    } catch (e: SecurityException) {
+                        Toast.makeText(this, T("Screen capture permission is needed."), Toast.LENGTH_LONG).show()
+                    }
                 }
             }
             else -> panel?.result(requestCode, resultCode, data)

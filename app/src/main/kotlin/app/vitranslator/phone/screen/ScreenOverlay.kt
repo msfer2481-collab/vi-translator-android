@@ -32,7 +32,16 @@ internal class ScreenOverlay(context: Context, url: String) {
     private var contentWidth = 1
     private var contentHeight = 1
     private val marker = View(context).apply { setBackgroundColor(Color.rgb(255, 0, 213)) }
-    private val page = WebView(context).apply {
+    private val page = object : WebView(context) {
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            android.os.Trace.beginSection("Phone Screen WebView draw")
+            try {
+                super.onDraw(canvas)
+            } finally {
+                android.os.Trace.endSection()
+            }
+        }
+    }.apply {
         setBackgroundColor(Color.TRANSPARENT)
         settings.javaScriptEnabled = true
         settings.textZoom = 100

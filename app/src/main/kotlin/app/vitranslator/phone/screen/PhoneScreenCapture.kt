@@ -15,6 +15,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.Trace
+import android.util.Log
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
@@ -22,6 +24,7 @@ import app.vitranslator.phone.ui.T
 import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.read.Reader
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Supplies RGBA frames to the same reader as the console and capture-card sources. */
 internal class PhoneScreenCapture(
@@ -92,6 +95,7 @@ internal class PhoneScreenCapture(
             displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
         } else displayContext
         overlay = ScreenOverlay(windowContext, viewerUrl)
+        reader.tracePhoneScreen = true
         this.reader = reader
         configureDisplay()
         schedule(0)
@@ -102,7 +106,8 @@ internal class PhoneScreenCapture(
         val physical = checkNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY))
         val size = contentSize ?: Point().also(physical::getRealSize)
         val density = android.util.DisplayMetrics().also(physical::getRealMetrics).densityDpi
-        val scale = minOf(1f, 1920f / maxOf(size.x, size.y))
+        // Keep small HUD type legible in tall/wide task captures while bounding the RGBA allocation.
+        val scale = minOf(1f, 2560f / maxOf(size.x, size.y), sqrt(2_700_000f / (size.x.toFloat() * size.y)))
         val width = (size.x * scale).roundToInt().coerceAtLeast(1)
         val height = (size.y * scale).roundToInt().coerceAtLeast(1)
         if (images?.width == width && images?.height == height) return
@@ -116,6 +121,11 @@ internal class PhoneScreenCapture(
         overlay?.fit(width, height)
         val old = images
         val replacement = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        replacement.setOnImageAvailableListener({ source ->
+            if (!closed && attached && probeFinished && source === images && reader?.readyForFrame() == true) {
+                schedule(0)
+            }
+        }, main)
         images = replacement
         try {
             val existing = display
@@ -189,7 +199,7 @@ internal class PhoneScreenCapture(
             return
         }
         if (reader?.readyForFrame() != true) {
-            schedule(SAMPLE_MS)
+            schedule(25)
             return
         }
         readFrame(source)
@@ -218,10 +228,15 @@ internal class PhoneScreenCapture(
     }
 
     private fun readFrame(source: ImageReader) {
-        val fresh = source.acquireLatestImage()?.use {
-            storeFrame(it)
-            true
-        } ?: false
+        Trace.beginSection("Phone Screen capture and crop")
+        val fresh = try {
+            source.acquireLatestImage()?.use {
+                storeFrame(it)
+                true
+            } ?: false
+        } finally {
+            Trace.endSection()
+        }
         // Keep the first clean frame if a static task stops producing buffers during the probe.
         // The original core still controls settling, translation retries and expiration.
         lastFrame?.let { reader?.offer(it) }
@@ -241,6 +256,7 @@ internal class PhoneScreenCapture(
             candidateFrames = (candidateFrames + 1).coerceAtMost(3)
             if (viewport != detected && (viewport == null || candidateFrames == 3)) {
                 viewport = detected
+                Log.i("PhoneScreen", "Task ${image.width}x${image.height}, game ${detected.width}x${detected.height} at ${detected.left},${detected.top}")
                 overlay?.fit(image.width, image.height, detected)
             }
         }

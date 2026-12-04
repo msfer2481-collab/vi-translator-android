@@ -25,6 +25,10 @@ class RustCore(context: Context, recognizer: Recognizer) : Core {
     @Volatile
     private var listener: CoreListener? = null
 
+    @Volatile
+    internal var gameReaderStatus: String? = null
+        private set
+
     /** each area's translation on screen now: set by each one, removed by the core's empty one when the text goes */
     private val shown = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -42,6 +46,10 @@ class RustCore(context: Context, recognizer: Recognizer) : Core {
         },
         object : EngineListener {
             override fun onTranslation(line: TranslatedLine) {
+                if (app.vitranslator.phone.run.TranslateService.instance?.capturingPhoneScreen == true) {
+                    android.os.Trace.beginSection("Phone Screen RustCore translation callback")
+                    android.os.Trace.endSection()
+                }
                 if (line.area.isNotEmpty()) {
                     // (an empty one: the area's text left the screen; an error keeps what was shown)
                     if (line.en.isEmpty() && line.text.isEmpty()) shown.remove(line.area)
@@ -50,9 +58,23 @@ class RustCore(context: Context, recognizer: Recognizer) : Core {
                 listener?.linesChanged()
             }
 
-            override fun onScreen(layoutJson: String?) {}
+            override fun onScreen(layoutJson: String?) {
+                if (app.vitranslator.phone.run.TranslateService.instance?.capturingPhoneScreen == true) {
+                    android.os.Trace.beginSection("Phone Screen RustCore game page callback")
+                    android.os.Trace.endSection()
+                }
+            }
 
             override fun onStatus(message: String) {
+                if (message.startsWith("Game pages' reader") || message.startsWith("Downloading the game pages' reader")) {
+                    val status = when {
+                        message.contains("unavailable") -> "Game pages' reader unavailable"
+                        message.contains("ready.") -> "Game pages' reader ready"
+                        else -> "Downloading the game pages' reader"
+                    }
+                    gameReaderStatus = status
+                    app.vitranslator.phone.run.TranslateService.instance?.phoneGameReaderStatus(status)
+                }
                 listener?.status(message)
             }
 

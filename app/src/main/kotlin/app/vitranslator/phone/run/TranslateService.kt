@@ -129,7 +129,15 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
         return START_NOT_STICKY
     }
 
-    private fun foreground(projecting: Boolean, camera: Boolean = source == Source.CARD, phone: Boolean = false) {
+    internal fun phoneGameReaderStatus(status: String) {
+        main.post {
+            if (instance === this && capturingPhoneScreen) {
+                foreground(projecting = true, phone = true, phoneStatus = status)
+            }
+        }
+    }
+
+    private fun foreground(projecting: Boolean, camera: Boolean = source == Source.CARD, phone: Boolean = false, phoneStatus: String? = null) {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.notify_channel), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -139,7 +147,7 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
             // (the app's pink behind the icon in the notification list)
             .setColor(0xFFE0367F.toInt())
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(if (phone) T("Phone Screen") else getString(R.string.notify_text))
+            .setContentText(if (phone) phoneStatus?.let { T(it) } ?: T("Phone Screen") else getString(R.string.notify_text))
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stop).build())
@@ -213,6 +221,7 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
                     Source.PHONE_SCREEN -> try {
                         val url = checkNotNull(core.localViewerUrl()) { T("The translation overlay could not be opened.") }
                         checkNotNull(phoneScreen).start(reader, url)
+                        (core as? RustCore)?.gameReaderStatus?.let(::phoneGameReaderStatus)
                         Live.set(Live.State.READING, null)
                     } catch (e: Exception) {
                         phoneScreenFailed(e)

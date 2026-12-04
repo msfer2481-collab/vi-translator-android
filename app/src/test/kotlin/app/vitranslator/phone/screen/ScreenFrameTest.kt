@@ -95,6 +95,22 @@ class ScreenFrameTest {
         assertEquals(ScreenViewport(0, 230, 320, 180), ScreenViewport.detect(plane, stride, width, height))
     }
 
+    @Test fun asymmetricGrayMarginsAndTouchControlsDoNotDisplaceTheGame() {
+        val width = 440
+        val height = 240
+        val stride = width * 4
+        val rgba = ByteBuffer.allocate(stride * height)
+        for (y in 0 until height) for (x in 0 until width) {
+            val value: Byte = when {
+                x in 24 until 344 && y in 10 until 190 -> 110
+                x in 385..412 && y in 40..62 -> 100
+                else -> 24
+            }
+            for (channel in 0..2) rgba.put(y * stride + x * 4 + channel, value)
+        }
+        assertEquals(ScreenViewport(24, 10, 320, 180), ScreenViewport.detect(rgba, stride, width, height))
+    }
+
     @Test fun probeDistinguishesDisplayCompositingFromCleanGameFrames() {
         val plane = ByteBuffer.allocate(24 * 12 * 4)
         repeat(4) { assertFalse(ScreenViewport.containsProbe(plane, 96, 24, 12)) }

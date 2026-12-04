@@ -64,6 +64,8 @@ class Reader(private val core: Core) {
     @Volatile
     var options = StreamOptions()
 
+    internal var tracePhoneScreen = false
+
     /** frames the preview was given (the stream line's "shown") */
     @Volatile
     var shown = 0L
@@ -163,7 +165,12 @@ class Reader(private val core: Core) {
                 levels = snap.levels()
                 // (not while the stream draws its video on screen itself: app.vitranslator.phone.ps.VideoOut)
                 if (!livePreview && !app.vitranslator.phone.ps.VideoOut.drawing) preview?.let { show -> if (opts.threaded) previewLater(rgba, snap.width, snap.height, show) else small(rgba, snap.width, snap.height)?.let { shown++; show(it) } }
-                val wait = core.processFrame(rgba, snap.width, snap.height)
+                if (tracePhoneScreen) android.os.Trace.beginSection("Phone Screen RustCore frame")
+                val wait = try {
+                    core.processFrame(rgba, snap.width, snap.height)
+                } finally {
+                    if (tracePhoneScreen) android.os.Trace.endSection()
+                }
                 lastMs = SystemClock.elapsedRealtime() - start
                 // (a hot phone reads less often: see heatFactor; the stream's read rate, when set, is the most)
                 nextAt = start + maxOf((wait.coerceIn(0, 2000) * heatFactor()).coerceAtMost(4000), opts.readIntervalMs)
