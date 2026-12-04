@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -200,18 +201,16 @@ internal class PhoneScreenCapture(
      * sees our window before ever showing the viewer. App sharing excludes windows outside the task. */
     private fun probe(source: ImageReader) {
         val now = SystemClock.elapsedRealtime()
-        if (probeUntil == 0L) {
-            source.acquireLatestImage()?.close()
-            probeUntil = now + 900
-            return
-        }
+        if (probeUntil == 0L) probeUntil = now + 900
         source.acquireLatestImage()?.use { image ->
             val plane = image.planes.single()
             if (ScreenViewport.containsProbe(plane.buffer, plane.rowStride, image.width, image.height)) {
+                lastFrame = null
                 disableOverlay()
                 return
             }
             probeSawFrame = true
+            storeFrame(image)
         }
         if (now >= probeUntil && probeSawFrame) {
             overlay?.finishProbe()
@@ -228,30 +227,34 @@ internal class PhoneScreenCapture(
     }
 
     private fun readFrame(source: ImageReader) {
-        var fresh = false
-        source.acquireLatestImage()?.use { image ->
-            val plane = image.planes.single()
-            check(plane.pixelStride == 4)
-            val detected = ScreenViewport.detect(plane.buffer, plane.rowStride, image.width, image.height)
-            if (detected != null) {
-                if (candidate != detected) {
-                    candidate = detected
-                    candidateFrames = 0
-                }
-                if (candidateFrames < 3) candidateFrames++
-                if (candidateFrames == 3 && viewport != detected) {
-                    viewport = detected
-                    overlay?.fit(image.width, image.height, detected)
-                }
-            }
-            val region = viewport ?: candidate ?: ScreenViewport(0, 0, image.width, image.height)
-            lastFrame = ScreenFrame(plane.buffer, plane.rowStride, region.width, region.height, region.left, region.top)
-            fresh = true
-        }
-        // Keep the core's hold and retry rules running on unchanged screens.
+        val fresh = source.acquireLatestImage()?.use {
+            storeFrame(it)
+            true
+        } ?: false
+        // Keep the first clean frame if a static task stops producing buffers during the probe.
+        // The original core still controls settling, translation retries and expiration.
         lastFrame?.let { reader?.offer(it) }
         idleReads = if (fresh) 0 else (idleReads + 1).coerceAtMost(3)
         schedule(SAMPLE_MS + idleReads * 75)
+    }
+
+    private fun storeFrame(image: Image) {
+        val plane = image.planes.single()
+        check(plane.pixelStride == 4)
+        val detected = ScreenViewport.detect(plane.buffer, plane.rowStride, image.width, image.height)
+        if (detected != null) {
+            if (candidate != detected) {
+                candidate = detected
+                candidateFrames = 0
+            }
+            candidateFrames = (candidateFrames + 1).coerceAtMost(3)
+            if (viewport != detected && (viewport == null || candidateFrames == 3)) {
+                viewport = detected
+                overlay?.fit(image.width, image.height, detected)
+            }
+        }
+        val active = viewport ?: ScreenViewport(0, 0, image.width, image.height)
+        lastFrame = ScreenFrame(plane.buffer, plane.rowStride, active.width, active.height, active.left, active.top)
     }
 
     fun close() {
