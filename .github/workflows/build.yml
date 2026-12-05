@@ -63,7 +63,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/out
-          key: native-${{ steps.chiaki.outputs.sha }}-${{ steps.chiaki.outputs.usb }}-${{ env.core_sha }}-${{ hashFiles('native/CMakeLists.txt', 'native/build.sh', 'native/jni/**', 'native/uvc/**', 'native/cmake/**') }}
+          key: native-${{ steps.chiaki.outputs.sha }}-${{ steps.chiaki.outputs.usb }}-${{ env.core_sha }}-${{ hashFiles('native/CMakeLists.txt', 'native/build.sh', 'native/jni/**', 'native/uvc/**', 'native/cmake/**', 'native/patches/**') }}
 
       - name: Build the native libraries
         if: steps.native-cache.outputs.cache-hit != 'true'

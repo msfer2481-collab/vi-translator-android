@@ -89,4 +89,5 @@
         <item>Claude</item>
         <item>OpenAI</item>
     </string-array>
+    <string name="notice_minimum_display">Minimum display time (seconds)</string>
 </resources>

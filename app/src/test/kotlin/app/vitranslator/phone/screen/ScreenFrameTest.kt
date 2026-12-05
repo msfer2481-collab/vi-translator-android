@@ -2,6 +2,7 @@ package app.vitranslator.phone.screen
 
 import app.vitranslator.phone.core.Core
 import app.vitranslator.phone.read.Frame
+import app.vitranslator.phone.read.Levels
 import app.vitranslator.phone.read.Reader
 import app.vitranslator.phone.read.Snapshot
 import app.vitranslator.phone.read.StreamOptions
@@ -30,7 +31,7 @@ class ScreenFrameTest {
 
     @Test fun snapshotOwnsItsPixelsAfterTheImageIsReleased() {
         val plane = ByteBuffer.wrap(byteArrayOf(99, 1, 2, 3, 4, 98, 97, 5, 6, 7, 8)).apply { position(1) }
-        val snapshot = ScreenFrame(plane, rowStride = 6, width = 1, height = 2).snapshot()
+        val snapshot = ScreenFrame(plane, rowStride = 6, width = 1, height = 2, levels = Levels.none()).snapshot()
         assertEquals(1, plane.position())
         plane.put(1, 0)
         assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), snapshot.rgba())
@@ -70,7 +71,7 @@ class ScreenFrameTest {
             assertEquals(fixture, ScreenViewport(80, 0, width, height), viewport)
             for (threaded in listOf(false, true)) {
                 val expected = receive(reference, threaded)
-                val actual = receive(ScreenFrame(plane, stride, viewport.width, viewport.height, viewport.left, viewport.top), threaded)
+                val actual = receive(ScreenFrame(plane, stride, viewport.width, viewport.height, viewport.left, viewport.top, Levels.none()), threaded)
                 assertEquals(fixture, expected.second, actual.second)
                 assertEquals(fixture, expected.third, actual.third)
                 assertArrayEquals(fixture, expected.first, actual.first)
@@ -109,6 +110,30 @@ class ScreenFrameTest {
             for (channel in 0..2) rgba.put(y * stride + x * 4 + channel, value)
         }
         assertEquals(ScreenViewport(24, 10, 320, 180), ScreenViewport.detect(rgba, stride, width, height))
+    }
+
+    @Test fun sameAspectTaskCanContainInsetGame() {
+        val width = 640
+        val height = 360
+        val plane = ByteBuffer.allocate(width * height * 4)
+        for (y in 36 until 324) for (x in 64 until 576) {
+            val p = (y * width + x) * 4
+            for (channel in 0..2) plane.put(p + channel, 120)
+        }
+        assertEquals(ScreenViewport(64, 36, 512, 288), ScreenViewport.detect(plane, width * 4, width, height))
+    }
+
+    @Test fun capturedVideoUsesTheConsoleLevelsAndKeepsTheSnapshotOnReplay() {
+        val plane = ByteBuffer.wrap(byteArrayOf(16, 16, 16, -1, -21, -21, -21, -1))
+        val frame = ScreenFrame(plane, 8, 2, 1, levels = Levels.display())
+        val first = frame.rgba()
+        assertArrayEquals(byteArrayOf(0, 0, 0, -1, -1, -1, -1, -1), first)
+        assertTrue(first === frame.rgba())
+        assertEquals("16-235", frame.levels())
+
+        val full = byteArrayOf(0, 0, 0, -1, -1, -1, -1, -1)
+        val fullRangeFrame = ScreenFrame(ByteBuffer.wrap(full), 8, 2, 1, levels = Levels.display())
+        assertArrayEquals(full, fullRangeFrame.rgba())
     }
 
     @Test fun probeDistinguishesDisplayCompositingFromCleanGameFrames() {

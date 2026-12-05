@@ -30,6 +30,7 @@ import app.vitranslator.phone.Prefs
 import app.vitranslator.phone.R
 import app.vitranslator.phone.core.RustCore
 import app.vitranslator.phone.screen.PhoneScreenCapture
+import app.vitranslator.phone.screen.ScreenOverlay
 import app.vitranslator.phone.read.BitmapFrame
 import app.vitranslator.phone.read.Reader
 import app.vitranslator.phone.ps.Ps5
@@ -68,6 +69,7 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
     private var cardAudio: app.vitranslator.phone.card.CardAudio? = null
     private var source: Source? = null
     private var phoneScreen: PhoneScreenCapture? = null
+    private var phoneOverlay: ScreenOverlay? = null
     internal val capturingPhoneScreen: Boolean get() = source == Source.PHONE_SCREEN
     /** the Remote Play stream's options (the core's Streaming settings), read as translating starts */
     @Volatile
@@ -98,10 +100,17 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
                         @Suppress("DEPRECATION")
                         intent.getParcelableExtra<Intent>(EXTRA_DATA)
                     }
-                    val capture = PhoneScreenCapture(this, onStopped = {
-                        Live.set(Live.State.ENDED, null)
-                        stopSelf()
-                    }, onFailure = ::phoneScreenFailed)
+                    val capture = PhoneScreenCapture(
+                        this,
+                        onStopped = {
+                            Live.set(Live.State.ENDED, null)
+                            stopSelf()
+                        },
+                        onFailure = ::phoneScreenFailed,
+                        onVisibility = { phoneOverlay?.setVisible(it) },
+                        onViewport = { width, height, viewport -> phoneOverlay?.fit(width, height, viewport) },
+                        onSingleAppConfirmed = { phoneOverlay?.finishProbe() },
+                    )
                     phoneScreen = capture
                     capture.authorize(Activity.RESULT_OK, checkNotNull(data))
                     begin(Source.PHONE_SCREEN)
@@ -220,7 +229,8 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
                 when (s) {
                     Source.PHONE_SCREEN -> try {
                         val url = checkNotNull(core.localViewerUrl()) { T("The translation overlay could not be opened.") }
-                        checkNotNull(phoneScreen).start(reader, url)
+                        phoneOverlay = ScreenOverlay.create(this, url)
+                        checkNotNull(phoneScreen).start(reader)
                         (core as? RustCore)?.gameReaderStatus?.let(::phoneGameReaderStatus)
                         Live.set(Live.State.READING, null)
                     } catch (e: Exception) {
@@ -452,6 +462,8 @@ class TranslateService : Service(), PsStream.Listener, XboxStream.Listener {
         instance = null
         phoneScreen?.close()
         phoneScreen = null
+        phoneOverlay?.close()
+        phoneOverlay = null
         stopProjection()
         stream?.stop()
         stream = null

@@ -143,6 +143,9 @@ class Levels(
         /** The Xbox's WebRTC picture: assumed the video range's own until its frames say otherwise. */
         fun xbox() = Levels(TARGET_BLACK, TARGET_WHITE)
 
+        /** A composed display may already be full range, or contain a limited-range video layer. */
+        fun display() = Levels(16, 235)
+
         /** A picture left as the video's range gives it. */
         fun none() = Levels(TARGET_BLACK, TARGET_WHITE, auto = false)
 

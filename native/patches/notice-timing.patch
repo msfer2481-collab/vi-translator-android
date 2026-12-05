@@ -1,0 +1,670 @@
+diff --git a/src/config.rs b/src/config.rs
+index 74959ed..b73f941 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -326,6 +326,9 @@ pub struct Config {
+     /// set to `phone_text` once when it is loaded.
+     #[serde(default)]
+     pub phone_bubble: Option<bool>,
++    /// Minimum display time for a translated message bubble and help box, in seconds.
++    pub bubble_min_seconds: u64,
++    pub help_min_seconds: u64,
+     /// The list of live translations (in the app and on the home-network page) keeps filling,
+     /// whether or not the overlays are on.
+     pub live_translations: bool,
+@@ -956,6 +959,8 @@ impl Default for Config {
+             obs_overlays: true,
+             phone_text: true,
+             phone_bubble: None,
++            bubble_min_seconds: 5,
++            help_min_seconds: 5,
+             live_translations: true,
+             fps_badge: false,
+             paddle_pages: true,
+@@ -1282,6 +1287,8 @@ impl Config {
+             if self.capture_fps > 30 { self.capture_fps = d.capture_fps; }
+             if self.preview_fps > 30 { self.preview_fps = d.preview_fps; }
+         }
++        self.bubble_min_seconds = self.bubble_min_seconds.clamp(1, 15);
++        self.help_min_seconds = self.help_min_seconds.clamp(1, 15);
+         self.normalize_stream();
+         self.source_crop = self.source_crop.and_then(clean_crop);
+         self.overlay_crop = self.overlay_crop.and_then(clean_crop);
+diff --git a/src/engine.rs b/src/engine.rs
+index cdc8e17..a37c10b 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -28,6 +28,7 @@ use crate::{Paths, Sink, langs, pagescript, phrasebook, screens, speaker};
+ pub const SCREEN_REASON: &str = "__screen_reason";
+ /// Translation jobs for pause-menu text (results go to Live::menu_cache).
+ pub const MENU_TEXT: &str = "__menu";
++const NOTICE_TEXT: &str = "__notice";
+ 
+ /// What the reading shares with the host and the other threads.
+ #[derive(Clone)]
+@@ -947,6 +948,70 @@ pub struct AreaRead {
+     pub sure: bool,
+ }
+ 
++/// One transient game's message. Keep its original placement and icons while the translator
++/// catches up, and measure the minimum display time from its first published Arabic.
++struct Notice<T> {
++    english: String,
++    reading: T,
++    layout: serde_json::Value,
++    seen: Instant,
++    published: Option<Instant>,
++}
++
++impl<T> Notice<T> {
++    fn observe(slot: &mut Option<Self>, english: String, reading: T, now: Instant, layout: impl FnOnce(&T) -> serde_json::Value) -> bool {
++        if let Some(last) = slot.as_mut().filter(|last| last.english == english) {
++            last.seen = now;
++            return false;
++        }
++        *slot = Some(Self { english, layout: layout(&reading), reading, seen: now, published: None });
++        true
++    }
++
++    fn expired(&self, now: Instant, disappearance: Duration, minimum: Duration) -> bool {
++        let missing = now.saturating_duration_since(self.seen);
++        match self.published {
++            Some(at) => missing >= disappearance && now.saturating_duration_since(at) >= minimum,
++            None => missing >= Duration::from_secs(2),
++        }
++    }
++
++    fn translation(&mut self, arabic: String, now: Instant) -> serde_json::Value {
++        self.published.get_or_insert(now);
++        let mut v = self.layout.clone();
++        v["ar"] = arabic.into();
++        v
++    }
++}
++
++fn notice_icon(f: &FrameData, rect: (u32, u32, u32, u32), size: u32) -> Option<String> {
++    use base64::Engine as _;
++    crate::phone::part_png(&f.rgba, f.w, f.h, rect, (0, 0, rect.2, rect.3), size)
++        .map(|png| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
++}
++
++fn notice_rect(f: &FrameData, (x, y, w, h): (u32, u32, u32, u32)) -> [f64; 4] {
++    [x as f64 / f.w as f64, y as f64 / f.h as f64, w as f64 / f.w as f64, h as f64 / f.h as f64]
++}
++
++fn ask_notice(jobs: &mpsc::Sender<Job>, asked: &mut std::collections::HashSet<String>, seq_counter: &mut u64, en: &str) {
++    if !en.is_empty() && asked.insert(en.to_string()) {
++        *seq_counter += 1;
++        let _ = jobs.send(Job { area: NOTICE_TEXT.into(), seq: *seq_counter, en: en.into(), phrases: Vec::new(), icons: Vec::new(), line_h: 0.0, en_start: Instant::now(), text_box: None, game_box: None, parts: Vec::new() });
++    }
++}
++
++/// Only the bubble shares this key with the whole phone. Dismissing a bubble must leave
++/// a newer whole-phone overlay alone.
++fn clear_notice(ctx: &Context, bubble: bool) {
++    let (slot, event) = if bubble { (&ctx.live.phone, "phone") } else { (&ctx.live.help, "help") };
++    let mut up = slot.lock().unwrap();
++    if up.as_ref().is_some_and(|v| !bubble || v.get("chat").is_some()) {
++        *up = None;
++        ctx.sink.emit(event, serde_json::Value::Null);
++    }
++}
++
+ /// The reading's state from one pass to the next.
+ struct ReadState {
+     sizes: SizeLock,
+@@ -958,6 +1023,9 @@ struct ReadState {
+     title_missing_since: Option<Instant>,
+     // pause-menu text already sent to the translator (once per session)
+     menu_asked: std::collections::HashSet<String>,
++    notice_asked: std::collections::HashSet<String>,
++    bubble_notice: Option<Notice<crate::chat::Bubble>>,
++    help_notice: Option<Notice<crate::helpbox::HelpBox>>,
+     // Every state of a pause-menu tab seen so far (tab, picture of the menu area, its lines with
+     // Arabic). Some pages alternate by themselves — the Settings controller diagram switches
+     // between its "press" and "hold" labels every ~3 s — and a state seen before comes back at
+@@ -993,6 +1061,9 @@ impl ReadState {
+             screen_checked: Instant::now() - Duration::from_secs(10),
+             title_missing_since: None,
+             menu_asked: std::collections::HashSet::new(),
++            notice_asked: std::collections::HashSet::new(),
++            bubble_notice: None,
++            help_notice: None,
+             menu_states: Vec::new(),
+             last_lang: String::new(),
+             screen_missing: false,
+@@ -1050,6 +1121,9 @@ impl Reader {
+             mut screen_checked,
+             mut title_missing_since,
+             mut menu_asked,
++            mut notice_asked,
++            mut bubble_notice,
++            mut help_notice,
+             mut menu_states,
+             mut last_lang,
+             mut screen_missing,
+@@ -1073,6 +1147,9 @@ impl Reader {
+                     screen_checked,
+                     title_missing_since,
+                     menu_asked,
++                    notice_asked,
++                    bubble_notice,
++                    help_notice,
+                     menu_states,
+                     last_lang,
+                     screen_missing,
+@@ -1100,6 +1177,11 @@ impl Reader {
+             *ctx.live.live_lang.lock().unwrap() = serde_json::json!({ "code": l.code, "rtl": l.rtl });
+             ctx.memory.lock().unwrap().set_lang(&c.target_lang);
+             menu_asked.clear();
++            notice_asked.clear();
++            bubble_notice = None;
++            help_notice = None;
++            put_phone_away(ctx);
++            put_help_away(ctx);
+             menu_states.clear();
+             {
+                 let mut mc = ctx.live.menu_cache.lock().unwrap();
+@@ -1123,6 +1205,7 @@ impl Reader {
+             menu_retry_at = Instant::now();
+             for en in std::mem::take(&mut *ctx.live.menu_failed.lock().unwrap()) {
+                 menu_asked.remove(&en);
++                notice_asked.remove(&en);
+             }
+         }
+         screens::use_words_for(&c.game(), &c.target_lang);
+@@ -1138,6 +1221,10 @@ impl Reader {
+             // (a stream from a console drops frames now and then: a gap shorter than the floor isn't the
+             // game taking its text away)
+             if since.elapsed() >= Duration::from_millis(clear_after_ms.max(DROPOUT_FLOOR_MS)) {
++                bubble_notice = None;
++                help_notice = None;
++                put_phone_away(ctx);
++                put_help_away(ctx);
+                 if screen.is_some() {
+                     hide_screen(&*ctx.sink, &ctx.live, &latest, &mut screen);
+                 }
+@@ -1583,8 +1670,13 @@ impl Reader {
+                     // phone in the hand — its chat stayed up over the menu. The pause menu puts the phone's away)
+                     let pause_menu = screen.as_ref().is_some_and(|s| s.id == "gta6_pause");
+                     if screen.is_some() {
++                        help_notice = None;
+                         put_help_away(ctx);
+                     }
++                    if bubble_notice.take().is_some() {
++                        clear_notice(ctx, true);
++                        ctx.live.phone_active.store(false, std::sync::atomic::Ordering::Relaxed);
++                    }
+                     if pause_menu {
+                         put_phone_away(ctx);
+                     } else if c.phone_text() && std::env::var_os("VI_TRANSLATOR_PHONE_PIECES").is_none() {
+@@ -1615,6 +1707,14 @@ impl Reader {
+                 // VI_TRANSLATOR_PHONE_PIECES=1 reads it the old way, to compare the two on the same phone)
+                 let whole = c.phone_text() && std::env::var_os("VI_TRANSLATOR_PHONE_PIECES").is_none();
+                 let phone_read = whole && phone_whole(ctx, &c, f, ocr);
++                if phone_read || !c.phone_bubble() {
++                    if bubble_notice.take().is_some() {
++                        clear_notice(ctx, true);
++                        if !phone_read {
++                            ctx.live.phone_active.store(false, std::sync::atomic::Ordering::Relaxed);
++                        }
++                    }
++                }
+                 let found = if c.phone_text() && !whole {
+                     crate::phone::find_screen(&f.rgba, f.w, f.h)
+                         // (a short light part, a Snapmatic post's caption: a phone only with its buttons up)
+@@ -1654,6 +1754,9 @@ impl Reader {
+                     None
+                 };
+                 let now = Instant::now();
++                if found.is_some() {
++                    bubble_notice = None;
++                }
+                 match found {
+                     Some((scr, read)) => {
+                         *ctx.live.phone_seen.lock().unwrap() = Some(now);
+@@ -1870,94 +1973,75 @@ impl Reader {
+                             }
+                             memo.as_ref().and_then(|m| m.2.clone()).map(|b| crate::chat::Bubble { rect: r, ..b })
+                         });
+-                        let chat_v = bubble.and_then(|b| {
+-                            let lang = c.target_lang.clone();
+-                            let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+-                            let m = ctx.memory.lock().unwrap();
+-                            let cache = ctx.live.menu_cache.lock().unwrap();
+-                            // (its emojis as slots "{1}" … in the Arabic, their pictures drawn there)
+-                            let exact = m.get(&b.en, &crate::memory::slots(b.emoji.len()), &[]).map(|(segs, src)| (crate::memory::slot_text(&segs), src));
+-                            // (the words alone, for the translator)
+-                            let plain = b.en.split_whitespace().filter(|w| !w.starts_with('⟦')).collect::<Vec<_>>().join(" ");
+-                            // (a message the game cut off: the whole line it's the start of, cut as the game cut
+-                            // it; a reviewed whole line before a machine translation of the cut start)
+-                            let whole = if b.cut() && exact.as_ref().is_none_or(|(_, src)| src != "reviewed") {
+-                                m.starting_with(&b.en).map(|(en, ar, src)| (crate::chat::cut_like(&ar, &b.en, &en), src))
+-                            } else {
+-                                None
+-                            };
+-                            let ar = match (exact, whole) {
+-                                (_, Some((ar, src))) if src == "reviewed" => Some(ar),
+-                                (Some((ar, _)), _) => Some(ar),
+-                                (None, Some((ar, _))) => Some(ar),
+-                                (None, None) => None,
+-                            }
+-                            .or_else(|| cache.map.get(&plain).cloned());
+-                            if ar.is_none() && menu_asked.insert(plain.clone()) {
+-                                seq_counter += 1;
+-                                let _ = jobs.send(Job { area: MENU_TEXT.into(), seq: seq_counter, en: plain.clone(), phrases: Vec::new(), icons: Vec::new(), line_h: 0.0, en_start: now, text_box: None, game_box: None, parts: Vec::new() });
+-                            }
+-                            // (a translation without its slots: the emojis after it, as they come)
+-                            let ar = ar.map(|a| {
+-                                if b.emoji.is_empty() || a.contains('{') {
+-                                    a
+-                                } else {
+-                                    format!("{a} {}", (1..=b.emoji.len()).map(|i| format!("{{{i}}}")).collect::<Vec<_>>().join(""))
+-                                }
+-                            });
+-                            let emoji: Vec<String> = b
+-                                .emoji
+-                                .iter()
+-                                .filter_map(|e| crate::phone::part_png(&f.rgba, f.w, f.h, *e, (0, 0, e.2, e.3), 40))
+-                                .map(|png| {
+-                                    use base64::Engine as _;
+-                                    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+-                                })
+-                                .collect();
+-                            let avatar = b.avatar.and_then(|a| crate::phone::part_png(&f.rgba, f.w, f.h, a, (0, 0, a.2, a.3), 56)).map(|png| {
+-                                use base64::Engine as _;
+-                                format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+-                            });
+-                            let badge = b.badge.and_then(|a| crate::phone::part_png(&f.rgba, f.w, f.h, a, (0, 0, a.2, a.3), 28)).map(|png| {
+-                                use base64::Engine as _;
+-                                format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+-                            });
+-                            let (w, h) = (f.w as f64, f.h as f64);
+-                            ar.map(|ar| {
++                        let now = Instant::now();
++                        let mut replaced = false;
++                        if let Some(b) = bubble {
++                            let key = format!("{:?}\n{}", b.name, b.en);
++                            replaced = Notice::observe(&mut bubble_notice, key, b, now, |b| {
++                                let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+                                 serde_json::json!({
+-                                    "rect": [b.rect.0 as f64 / w, b.rect.1 as f64 / h, b.rect.2 as f64 / w, b.rect.3 as f64 / h],
+-                                    "name": b.name.as_ref().map(|n| speaker::name_in(&lang, n, None)),
+-                                    "ar": ar,
++                                    "rect": notice_rect(f, b.rect),
++                                    "name": b.name.as_ref().map(|n| speaker::name_in(&c.target_lang, n, None)),
+                                     "bg": hex(b.bg), "fg": hex(b.fg), "name_fg": hex(b.name_fg),
+-                                    "avatar": avatar,
+-                                    "badge": badge,
+-                                    "emoji": emoji,
++                                    "avatar": b.avatar.and_then(|r| notice_icon(f, r, 56)),
++                                    "badge": b.badge.and_then(|r| notice_icon(f, r, 28)),
++                                    "emoji": b.emoji.iter().filter_map(|&r| notice_icon(f, r, 40)).collect::<Vec<_>>(),
+                                 })
+-                            })
+-                        });
+-                        let mut up = ctx.live.phone.lock().unwrap();
+-                        match chat_v {
+-                            Some(cv) => {
+-                                *ctx.live.phone_seen.lock().unwrap() = Some(now);
+-                                let v = serde_json::json!({ "chat": cv });
+-                                if up.as_ref() != Some(&v) {
++                            });
++                        }
++                        let gone = Duration::from_millis(300);
++                        if bubble_notice.as_ref().is_some_and(|n| n.expired(now, gone, Duration::from_secs(c.bubble_min_seconds))) {
++                            bubble_notice = None;
++                            clear_notice(ctx, true);
++                            ctx.live.phone_active.store(false, std::sync::atomic::Ordering::Relaxed);
++                            *ctx.live.chat_read.lock().unwrap() = None;
++                        }
++                        if let Some(n) = bubble_notice.as_mut() {
++                            let b = &n.reading;
++                            let ar = {
++                                let m = ctx.memory.lock().unwrap();
++                                let cache = ctx.live.menu_cache.lock().unwrap();
++                                let exact = m.get(&b.en, &crate::memory::slots(b.emoji.len()), &[]).map(|(segs, src)| (crate::memory::slot_text(&segs), src));
++                                let plain = b.en.split_whitespace().filter(|w| !w.starts_with('⟦')).collect::<Vec<_>>().join(" ");
++                                let whole = if b.cut() && exact.as_ref().is_none_or(|(_, src)| src != "reviewed") {
++                                    m.starting_with(&b.en).map(|(en, ar, src)| (crate::chat::cut_like(&ar, &b.en, &en), src))
++                                } else {
++                                    None
++                                };
++                                let ar = match (exact, whole) {
++                                    (_, Some((ar, src))) if src == "reviewed" => Some(ar),
++                                    (Some((ar, _)), _) | (None, Some((ar, _))) => Some(ar),
++                                    (None, None) => cache.map.get(&plain).cloned(),
++                                };
++                                if ar.is_none() {
++                                    ask_notice(jobs, &mut notice_asked, &mut seq_counter, &plain);
++                                }
++                                ar.map(|a| {
++                                    if b.emoji.is_empty() || a.contains('{') { a }
++                                    else { format!("{a} {}", (1..=b.emoji.len()).map(|i| format!("{{{i}}}")).collect::<Vec<_>>().join("")) }
++                                })
++                            };
++                            if let Some(ar) = ar {
++                                let mut up = ctx.live.phone.lock().unwrap();
++                                if n.published.is_none() || up.as_ref().and_then(|v| v["chat"]["ar"].as_str()) != Some(&ar) {
++                                    let v = serde_json::json!({ "chat": n.translation(ar, Instant::now()) });
+                                     *up = Some(v.clone());
+-                                    ctx.live.phone_active.store(true, std::sync::atomic::Ordering::Relaxed);
+                                     ctx.sink.emit("phone", v);
+                                 }
++                            } else if replaced {
++                                clear_notice(ctx, true);
+                             }
+-                            None => {
+-                                // (put away: gone a moment after it was last seen, not on a frame it was missed)
+-                                // (not while the phone is read whole — `phone_whole` puts its chat up and takes it down: cleared
+-                                // here too, its chat went off and on again every time it was sent anew, a blink every couple of
+-                                // seconds)
+-                                let gone = !phone_read && ctx.live.phone_seen.lock().unwrap().is_none_or(|t| now.saturating_duration_since(t) > Duration::from_millis(300));
+-                                if gone && up.is_some() {
+-                                    *up = None;
+-                                    *ctx.live.chat_read.lock().unwrap() = None;
+-                                    ctx.live.phone_active.store(false, std::sync::atomic::Ordering::Relaxed);
+-                                    ctx.sink.emit("phone", serde_json::Value::Null);
+-                                }
++                            // Holding the Arabic must not restrict subtitle OCR after the game bubble has gone.
++                            let visible = n.published.is_some() && now.saturating_duration_since(n.seen) < gone;
++                            ctx.live.phone_active.store(visible, std::sync::atomic::Ordering::Relaxed);
++                        } else if !phone_read {
++                            let gone = ctx.live.phone_seen.lock().unwrap().is_none_or(|t| now.saturating_duration_since(t) > gone);
++                            let mut up = ctx.live.phone.lock().unwrap();
++                            if gone && up.is_some() {
++                                *up = None;
++                                *ctx.live.chat_read.lock().unwrap() = None;
++                                ctx.live.phone_active.store(false, std::sync::atomic::Ordering::Relaxed);
++                                ctx.sink.emit("phone", serde_json::Value::Null);
+                             }
+                         }
+                     }
+@@ -1990,60 +2074,52 @@ impl Reader {
+                     }
+                     memo.as_ref().and_then(|m| m.1.clone())
+                 });
+-                let v = read.and_then(|hb| {
+-                    let m = ctx.memory.lock().unwrap();
+-                    let cache = ctx.live.menu_cache.lock().unwrap();
+-                    // (its icons as slots "{1}" … in the Arabic, their pictures drawn there; words not remembered are
+-                    // asked of the translator, as a page's are)
+-                    let ar = crate::helpbox::translate(&hb, |en, n| {
+-                        let got = m.get(en, &crate::memory::slots(n), &[]).map(|(segs, _)| crate::memory::slot_text(&segs));
+-                        if n > 0 {
+-                            return got;
+-                        }
+-                        let got = got.or_else(|| cache.map.get(en).cloned());
+-                        if got.is_none() && menu_asked.insert(en.to_string()) {
+-                            seq_counter += 1;
+-                            let _ = jobs.send(Job { area: MENU_TEXT.into(), seq: seq_counter, en: en.to_string(), phrases: Vec::new(), icons: Vec::new(), line_h: 0.0, en_start: Instant::now(), text_box: None, game_box: None, parts: Vec::new() });
+-                        }
+-                        got
+-                    })?;
+-                    let icons: Vec<String> = hb
+-                        .icons
+-                        .iter()
+-                        .filter_map(|e| crate::phone::part_png(&f.rgba, f.w, f.h, *e, (0, 0, e.2, e.3), 40))
+-                        .map(|png| {
+-                            use base64::Engine as _;
+-                            format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+-                        })
+-                        .collect();
+-                    let (w, h) = (f.w as f64, f.h as f64);
+-                    Some(serde_json::json!({
+-                        "rect": [hb.rect.0 as f64 / w, hb.rect.1 as f64 / h, hb.rect.2 as f64 / w, hb.rect.3 as f64 / h],
+-                        "ar": ar,
+-                        "fg": format!("#{:02x}{:02x}{:02x}", hb.fg[0], hb.fg[1], hb.fg[2]),
+-                        "pitch": hb.pitch as f64 / h,
+-                        "icons": icons,
+-                    }))
+-                });
+                 let now = Instant::now();
+-                let mut seen = HELP_SEEN.lock().unwrap();
+-                let mut up = ctx.live.help.lock().unwrap();
+-                match v {
+-                    Some(v) => {
+-                        *seen = Some(now);
+-                        if up.as_ref() != Some(&v) {
++                let mut replaced = false;
++                if let Some(hb) = read {
++                    let key = format!("{:?}\n{}", hb.rows, hb.en);
++                    replaced = Notice::observe(&mut help_notice, key, hb, now, |hb| {
++                        serde_json::json!({
++                            "rect": notice_rect(f, hb.rect),
++                            "fg": format!("#{:02x}{:02x}{:02x}", hb.fg[0], hb.fg[1], hb.fg[2]),
++                            "pitch": hb.pitch as f64 / f.h as f64,
++                            "icons": hb.icons.iter().filter_map(|&r| notice_icon(f, r, 40)).collect::<Vec<_>>(),
++                        })
++                    });
++                }
++                if help_notice.as_ref().is_some_and(|n| n.expired(now, Duration::from_millis(400), Duration::from_secs(c.help_min_seconds))) {
++                    help_notice = None;
++                    put_help_away(ctx);
++                }
++                if let Some(n) = help_notice.as_mut() {
++                    let ar = {
++                        let m = ctx.memory.lock().unwrap();
++                        let cache = ctx.live.menu_cache.lock().unwrap();
++                        crate::helpbox::translate(&n.reading, |en, icons| {
++                            let got = m.get(en, &crate::memory::slots(icons), &[]).map(|(segs, _)| crate::memory::slot_text(&segs));
++                            if icons > 0 {
++                                return got;
++                            }
++                            let got = got.or_else(|| cache.map.get(en).cloned());
++                            if got.is_none() {
++                                ask_notice(jobs, &mut notice_asked, &mut seq_counter, en);
++                            }
++                            got
++                        })
++                    };
++                    if let Some(ar) = ar {
++                        let mut up = ctx.live.help.lock().unwrap();
++                        if n.published.is_none() || up.as_ref().and_then(|v| v["ar"].as_str()) != Some(&ar) {
++                            let v = n.translation(ar, Instant::now());
+                             *up = Some(v.clone());
+                             ctx.sink.emit("help", v);
+                         }
++                    } else if replaced {
++                        clear_notice(ctx, false);
+                     }
+-                    // (gone a moment after it was last seen, not on a frame it was missed)
+-                    None if up.is_some() && seen.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_millis(400)) => {
+-                        *up = None;
+-                        ctx.sink.emit("help", serde_json::Value::Null);
+-                    }
+-                    None => {}
+                 }
+             } else {
++                help_notice = None;
+                 put_help_away(ctx);
+             }
+             for area_cfg in c.areas.iter().filter(|a| a.enabled && kept.as_ref().is_none_or(|k| k.contains(&a.id))) {
+@@ -2905,9 +2981,6 @@ static PHONE_READ: Mutex<Option<PhoneRead>> = Mutex::new(None);
+ /// hand sways the phone: its translation doesn't move). True when a phone is up — one with text on it, and
+ /// its buttons at the bottom right read now or a moment ago (a light doorway has none; the phone behind the
+ /// pause menu is a blur).
+-/// When GTA VI's help box was last seen (its translation stays up a moment over a frame it was missed in).
+-static HELP_SEEN: Mutex<Option<Instant>> = Mutex::new(None);
+-
+ /// The help box's translation off the screen now (a page up, or it's switched off).
+ fn put_help_away(ctx: &Context) {
+     let mut up = ctx.live.help.lock().unwrap();
+@@ -3104,32 +3177,54 @@ fn phone_whole(ctx: &Context, c: &Config, f: &FrameData, ocr: &Ocr) -> bool {
+     true
+ }
+ 
++/// Dialogue first. Transient notices follow, ahead of the ordinary newest-first page work.
++#[derive(Default)]
++struct TranslationQueue {
++    lines: std::collections::VecDeque<Job>,
++    notices: std::collections::VecDeque<Job>,
++    menus: std::collections::VecDeque<Job>,
++}
++
++impl TranslationQueue {
++    fn is_empty(&self) -> bool {
++        self.lines.is_empty() && self.notices.is_empty() && self.menus.is_empty()
++    }
++
++    fn push(&mut self, job: Job) {
++        match job.area.as_str() {
++            NOTICE_TEXT => {
++                self.menus.retain(|old| old.en != job.en);
++                self.notices.push_back(job);
++            }
++            MENU_TEXT if !self.notices.iter().any(|notice| notice.en == job.en) => self.menus.push_back(job),
++            MENU_TEXT => {}
++            _ => self.lines.push_back(job),
++        }
++    }
++
++    fn pop(&mut self) -> Option<Job> {
++        self.lines.pop_front().or_else(|| self.notices.pop_back()).or_else(|| self.menus.pop_back())
++    }
++}
++
+ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs: mpsc::Receiver<Job>, present: mpsc::Sender<PMsg>) {
+     let Context { cfg, live: shared, memory, sink, paths } = ctx;
+     let mut tr = Translator::new(paths.model_dir());
+-    // Subtitle lines (and a page's reason) first; a page's menu text only when nothing else waits,
+-    // newest first (the tab on screen now before an old backlog): a menu full of text never holds a
+-    // subtitle up for more than the one menu line being translated.
+-    let (mut lines_q, mut menu_q) = (std::collections::VecDeque::new(), std::collections::VecDeque::<Job>::new());
++    let mut queue = TranslationQueue::default();
+     loop {
+-        if lines_q.is_empty() && menu_q.is_empty() {
+-            match jobs.recv() {
+-                Ok(j) if j.area == MENU_TEXT => menu_q.push_back(j),
+-                Ok(j) => lines_q.push_back(j),
+-                Err(_) => return,
+-            }
++        if queue.is_empty() {
++            let Ok(job) = jobs.recv() else { return };
++            queue.push(job);
+         }
+-        for j in jobs.try_iter() {
+-            if j.area == MENU_TEXT {
+-                menu_q.push_back(j);
+-            } else {
+-                lines_q.push_back(j);
+-            }
++        for job in jobs.try_iter() {
++            queue.push(job);
+         }
+-        let Some(job) = lines_q.pop_front().or_else(|| menu_q.pop_back()) else { continue };
+-        // Skip text that was already replaced on screen while we were busy. (Pause-menu lines
+-        // aren't an area: each is translated once and kept, so never skip those.)
+-        if job.area != MENU_TEXT && latest.lock().unwrap().get(&job.area).copied() != Some(job.seq) {
++        let Some(job) = queue.pop() else { continue };
++        let auxiliary = matches!(job.area.as_str(), MENU_TEXT | NOTICE_TEXT);
++        if !auxiliary && latest.lock().unwrap().get(&job.area).copied() != Some(job.seq) {
++            continue;
++        }
++        if job.area == NOTICE_TEXT && shared.menu_cache.lock().unwrap().map.contains_key(&job.en) {
+             continue;
+         }
+         let c = cfg.lock().unwrap().clone();
+@@ -3173,7 +3268,7 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs:
+         let hit_from = if hit { "memory" } else { "" };
+         // time from the English line appearing to its Arabic being ready
+         let ready_ms = job.en_start.elapsed().as_secs_f64() * 1000.0;
+-        if job.area != MENU_TEXT {
++        if !auxiliary {
+             perf_note(PerfKind::Ready, ready_ms);
+         }
+         let mem_note = {
+@@ -3184,7 +3279,7 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs:
+             Some(if hit { format!("{hit_from} hit · ready {ready_ms:.0} ms after the English") } else { format!("ready {ready_ms:.0} ms after the English · saved to memory") })
+         };
+         // pause-menu text: keep it for the menu page (it appears on the next read)
+-        if job.area == MENU_TEXT {
++        if auxiliary {
+             let ar: String = result.as_ref().map(|segs| segs.iter().map(|s| s.0.as_str()).collect()).unwrap_or_default();
+             let mut mc = shared.menu_cache.lock().unwrap();
+             // (asked in another language than the one in use now: the menu asks again in this one)
+@@ -4171,3 +4266,69 @@ fn drop_frame_letters(mut words: Vec<ocr::Word>) -> Vec<ocr::Word> {
+     words
+ }
+ 
++
++#[cfg(test)]
++mod notice_tests {
++    use super::*;
++
++    #[test]
++    fn minimum_starts_when_arabic_is_published_and_a_repeat_does_not_extend_it() {
++        let seen = Instant::now();
++        let mut notice = None;
++        assert!(Notice::observe(&mut notice, "Help".into(), (), seen, |_| serde_json::json!({"rect":[0.0,0.0,0.2,0.1]})));
++        let at = seen + Duration::from_millis(1300);
++        let item = notice.as_mut().unwrap();
++        let grace = Duration::from_millis(400);
++        let minimum = Duration::from_secs(5);
++        assert!(!item.expired(at, grace, minimum));
++        assert_eq!(item.translation("مساعدة".into(), at)["ar"], "مساعدة");
++        assert!(!item.expired(at + Duration::from_millis(4999), grace, minimum));
++        item.translation("مساعدة".into(), at + Duration::from_secs(4));
++        assert!(item.expired(at + minimum, grace, minimum));
++    }
++
++    #[test]
++    fn a_new_reading_replaces_the_old_timer_and_pending_reads_expire() {
++        let seen = Instant::now();
++        let mut notice = None;
++        let layout = |_: &()| serde_json::json!({});
++        assert!(Notice::observe(&mut notice, "First".into(), (), seen, layout));
++        notice.as_mut().unwrap().translation("أولى".into(), seen);
++        let next = seen + Duration::from_secs(1);
++        assert!(Notice::observe(&mut notice, "Second".into(), (), next, layout));
++        assert!(!Notice::observe(&mut notice, "Second".into(), (), next, layout));
++        let item = notice.as_ref().unwrap();
++        assert_eq!(item.published, None);
++        assert_eq!(item.english, "Second");
++        assert!(item.expired(next + Duration::from_secs(2), Duration::from_millis(300), Duration::from_secs(15)));
++    }
++
++    #[test]
++    fn notices_promote_queued_menu_text_while_dialogue_keeps_priority() {
++        let job = |area: &str, en: &str| Job {
++            area: area.into(), en: en.into(), seq: 0, phrases: Vec::new(), icons: Vec::new(),
++            line_h: 0.0, en_start: Instant::now(), text_box: None, game_box: None, parts: Vec::new(),
++        };
++        let mut q = TranslationQueue::default();
++        q.push(job(MENU_TEXT, "Older tab"));
++        q.push(job(MENU_TEXT, "Help"));
++        q.push(job(NOTICE_TEXT, "Help"));
++        q.push(job(MENU_TEXT, "New tab"));
++        q.push(job(NOTICE_TEXT, "Message"));
++        q.push(job("subtitles", "Dialogue"));
++        assert_eq!(
++            std::iter::from_fn(|| q.pop()).map(|j| j.en).collect::<Vec<_>>(),
++            ["Dialogue", "Message", "Help", "New tab", "Older tab"],
++        );
++    }
++
++    #[test]
++    fn old_configs_get_independent_defaults_and_values_are_clamped() {
++        let mut c: Config = serde_json::from_str("{}").unwrap();
++        assert_eq!((c.bubble_min_seconds, c.help_min_seconds), (5, 5));
++        c.bubble_min_seconds = 0;
++        c.help_min_seconds = 30;
++        c.normalize();
++        assert_eq!((c.bubble_min_seconds, c.help_min_seconds), (1, 15));
++    }
++}
+diff --git a/src/settings_schema.rs b/src/settings_schema.rs
+index 12809f0..a655f4b 100644
+--- a/src/settings_schema.rs
++++ b/src/settings_schema.rs
+@@ -360,6 +360,10 @@ fn raw() -> Value {
+         },
+         "content_groups": content_groups,
+         "content_switches": content_switches,
++        "notice_display": {
++            "phone_bubble": { "key": "bubble_min_seconds", "kind": "range", "label": "Minimum display time (seconds)", "min": 1, "max": 15, "step": 1, "default": 5 },
++            "help": { "key": "help_min_seconds", "kind": "range", "label": "Minimum display time (seconds)", "min": 1, "max": 15, "step": 1, "default": 5 }
++        },
+     })
+ }
+ 

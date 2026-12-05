@@ -6,10 +6,17 @@ import kotlin.math.abs
 internal data class ScreenViewport(val left: Int, val top: Int, val width: Int, val height: Int) {
     companion object {
         /** Find the video inside a task, including uneven bars and occasional controls in the margins. */
-        fun detect(pixels: ByteBuffer, stride: Int, width: Int, height: Int): ScreenViewport? {
-            val full = ScreenViewport(0, 0, width, height)
+        fun detect(
+            pixels: ByteBuffer,
+            stride: Int,
+            width: Int,
+            height: Int,
+            left: Int = 0,
+            top: Int = 0,
+        ): ScreenViewport? {
+            val full = ScreenViewport(left, top, width, height)
             if (width < 32 || height < 32) return full
-            val offset = pixels.position()
+            val offset = pixels.position() + top * stride + left * 4
             fun dark(x: Int, y: Int): Boolean {
                 val p = offset + y * stride + x * 4
                 val r = pixels.get(p).toInt() and 255
@@ -18,7 +25,6 @@ internal data class ScreenViewport(val left: Int, val top: Int, val width: Int, 
                 return maxOf(r, g, b) <= 32 && maxOf(r, g, b) - minOf(r, g, b) <= 8
             }
             if ((1..5).all { y -> (1..7).all { x -> dark(x * width / 8, y * height / 6) } }) return null
-            if (abs(width * 9 - height * 16) <= 16 * 4) return full
 
             fun edge(horizontal: Boolean, reverse: Boolean): Int {
                 val along = if (horizontal) width else height
@@ -43,15 +49,15 @@ internal data class ScreenViewport(val left: Int, val top: Int, val width: Int, 
                 return 0
             }
 
-            val left = edge(true, false)
-            val top = edge(false, false)
-            val croppedWidth = width - left - edge(true, true)
-            val croppedHeight = height - top - edge(false, true)
+            val insetLeft = edge(true, false)
+            val insetTop = edge(false, false)
+            val croppedWidth = width - insetLeft - edge(true, true)
+            val croppedHeight = height - insetTop - edge(false, true)
             if (croppedWidth <= 0 || croppedHeight <= 0) return full
             val error = abs(croppedWidth * 9 - croppedHeight * 16)
             if (error > maxOf(64, croppedHeight * 16 / 50)) return full
             if (width - croppedWidth < 8 && height - croppedHeight < 8) return full
-            return ScreenViewport(left, top, croppedWidth, croppedHeight)
+            return ScreenViewport(left + insetLeft, top + insetTop, croppedWidth, croppedHeight)
         }
 
         fun containsProbe(pixels: ByteBuffer, stride: Int, width: Int, height: Int): Boolean {

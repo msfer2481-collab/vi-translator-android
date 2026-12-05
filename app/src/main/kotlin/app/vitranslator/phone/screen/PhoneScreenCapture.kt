@@ -19,9 +19,9 @@ import android.os.Trace
 import android.util.Log
 import android.provider.Settings
 import android.view.Display
-import android.view.WindowManager
 import app.vitranslator.phone.ui.T
 import app.vitranslator.phone.Prefs
+import app.vitranslator.phone.read.Levels
 import app.vitranslator.phone.read.Reader
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -31,6 +31,9 @@ internal class PhoneScreenCapture(
     private val context: Context,
     private val onStopped: () -> Unit,
     private val onFailure: (Exception) -> Unit,
+    private val onVisibility: (Boolean) -> Unit,
+    private val onViewport: (Int, Int, ScreenViewport?) -> Unit,
+    private val onSingleAppConfirmed: () -> Unit,
 ) : DisplayManager.DisplayListener {
     private val main = Handler(Looper.getMainLooper())
     private val displays = context.getSystemService(DisplayManager::class.java)
@@ -43,7 +46,7 @@ internal class PhoneScreenCapture(
     private var images: ImageReader? = null
     private var reader: Reader? = null
     private var lastFrame: ScreenFrame? = null
-    private var overlay: ScreenOverlay? = null
+    private var levels = Levels.display()
     private var contentSize: Point? = null
     private var contentVisible = true
     private var attached = false
@@ -72,13 +75,16 @@ internal class PhoneScreenCapture(
             contentVisible = isVisible
             if (closed) return
             if (!isVisible) {
-                overlay?.setVisible(false)
+                onVisibility(false)
             }
             if (reader != null) schedule(0)
         }
     }
 
     fun authorize(resultCode: Int, consent: Intent) {
+        check(Build.VERSION.SDK_INT >= 34) {
+            T("Phone Screen needs an Android version that can share a single app.")
+        }
         check(Settings.canDrawOverlays(context)) { "Screen overlay permission is required" }
         val manager = context.getSystemService(MediaProjectionManager::class.java)
         projection = checkNotNull(manager.getMediaProjection(resultCode, consent))
@@ -86,15 +92,7 @@ internal class PhoneScreenCapture(
         displays.registerDisplayListener(this, main)
     }
 
-    fun start(reader: Reader, viewerUrl: String) {
-        check(Build.VERSION.SDK_INT >= 34) {
-            T("Phone Screen needs an Android version that can share a single app.")
-        }
-        val displayContext = context.createDisplayContext(checkNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY)))
-        val windowContext = if (Build.VERSION.SDK_INT >= 30) {
-            displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
-        } else displayContext
-        overlay = ScreenOverlay(windowContext, viewerUrl)
+    fun start(reader: Reader) {
         reader.tracePhoneScreen = true
         this.reader = reader
         configureDisplay()
@@ -113,12 +111,13 @@ internal class PhoneScreenCapture(
         if (images?.width == width && images?.height == height) return
 
         lastFrame = null
+        levels = Levels.display()
         viewport = null
         candidate = null
         candidateFrames = 0
         probeUntil = 0
         probeSawFrame = false
-        overlay?.fit(width, height)
+        onViewport(width, height, null)
         val old = images
         val replacement = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         replacement.setOnImageAvailableListener({ source ->
@@ -188,14 +187,14 @@ internal class PhoneScreenCapture(
                 reader?.noPicture()
             }
         }
-        overlay?.setVisible(allowed)
+        onVisibility(allowed)
         if (!allowed) {
             schedule(350)
             return
         }
-        if (!probeFinished && overlay != null) {
+        if (!probeFinished) {
             probe(source)
-            schedule(SAMPLE_MS)
+            schedule(if (probeFinished) 0 else SAMPLE_MS)
             return
         }
         if (reader?.readyForFrame() != true) {
@@ -219,7 +218,7 @@ internal class PhoneScreenCapture(
             storeFrame(image)
         }
         if (now >= probeUntil && probeSawFrame) {
-            overlay?.finishProbe()
+            onSingleAppConfirmed()
             probeFinished = true
         }
         check(now < probeUntil + 2000 || probeSawFrame) {
@@ -247,7 +246,12 @@ internal class PhoneScreenCapture(
     private fun storeFrame(image: Image) {
         val plane = image.planes.single()
         check(plane.pixelStride == 4)
-        val detected = ScreenViewport.detect(plane.buffer, plane.rowStride, image.width, image.height)
+        val crop = image.cropRect
+        val captured = ScreenViewport(crop.left, crop.top, crop.width(), crop.height())
+        if (captured.width <= 0 || captured.height <= 0) return
+        val detected = ScreenViewport.detect(
+            plane.buffer, plane.rowStride, captured.width, captured.height, captured.left, captured.top,
+        )
         if (detected != null) {
             if (candidate != detected) {
                 candidate = detected
@@ -257,11 +261,14 @@ internal class PhoneScreenCapture(
             if (viewport != detected && (viewport == null || candidateFrames == 3)) {
                 viewport = detected
                 Log.i("PhoneScreen", "Task ${image.width}x${image.height}, game ${detected.width}x${detected.height} at ${detected.left},${detected.top}")
-                overlay?.fit(image.width, image.height, detected)
+                onViewport(image.width, image.height, detected)
             }
         }
-        val active = viewport ?: ScreenViewport(0, 0, image.width, image.height)
-        lastFrame = ScreenFrame(plane.buffer, plane.rowStride, active.width, active.height, active.left, active.top)
+        val active = viewport?.takeIf {
+            it.left >= captured.left && it.top >= captured.top &&
+                it.left + it.width <= crop.right && it.top + it.height <= crop.bottom
+        } ?: captured
+        lastFrame = ScreenFrame(plane.buffer, plane.rowStride, active.width, active.height, active.left, active.top, levels)
     }
 
     fun close() {
@@ -273,7 +280,6 @@ internal class PhoneScreenCapture(
         images?.close()
         lastFrame = null
         projection?.stop()
-        overlay?.close()
     }
 
     private companion object {

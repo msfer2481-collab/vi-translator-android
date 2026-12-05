@@ -44,16 +44,8 @@ class PlayPanel(h: Host) : Panel(h) {
      * The translations over the picture as the TVs draw them: the core's own TV page, loaded from
      * this phone, transparent (game pages included). Touches go through to the picture.
      */
-    @android.annotation.SuppressLint("SetJavaScriptEnabled")
     private val tvPage = if (android.webkit.WebView.getCurrentWebViewPackage() != null) {
-        android.webkit.WebView(h.act).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            settings.javaScriptEnabled = true
-            overlaySizes(settings)
-            isClickable = false
-            isFocusable = false
-            visibility = View.GONE
-        }
+        CoreTranslationViewer(h.act).apply { visibility = View.GONE }
     } else null
     private var overlayUrl: String? = null
 
@@ -250,8 +242,7 @@ class PlayPanel(h: Host) : Panel(h) {
             val url = App.core.localViewerUrl()
             if (url != null) h.ui {
                 overlayUrl = url
-                tvPage.webViewClient = retryingPage(url)
-                tvPage.loadUrl(url)
+                tvPage.open(url)
                 tvPage.visibility = View.VISIBLE
                 // (the TV page draws the translations: the preview's own drawing of them stops)
                 preview.drawText = false
@@ -582,12 +573,6 @@ class PlayPanel(h: Host) : Panel(h) {
      * follows the phone's font size setting, and never goes under 8 px — over the small preview the
      * game's words are 5 or 6 px high, and their Arabic came out half as big again as the English.
      */
-    private fun overlaySizes(s: android.webkit.WebSettings) {
-        s.textZoom = 100
-        s.minimumFontSize = 1
-        s.minimumLogicalFontSize = 1
-    }
-
     /** Keeps [page] (in the same FrameLayout as [picture]) exactly over the picture: its size and place. */
     /** [v]'s surface given to the stream to draw its video in ([VideoOut]) while it's there, when [mine] says it's the one shown. */
     private fun showVideo(v: android.view.SurfaceView, mine: () -> Boolean) {
@@ -622,30 +607,6 @@ class PlayPanel(h: Host) : Panel(h) {
         }
     }
 
-    /**
-     * The overlay page's loader: a page that didn't load (the core's server slow to answer, the app just
-     * started) is loaded again a second later, its error page never shown over the picture.
-     */
-    private fun retryingPage(url: String) = object : android.webkit.WebViewClient() {
-        private var failed = false
-
-        override fun onPageStarted(view: android.webkit.WebView, started: String?, favicon: android.graphics.Bitmap?) {
-            failed = false
-        }
-
-        override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
-            if (!request.isForMainFrame) return
-            failed = true
-            view.visibility = View.INVISIBLE
-            view.postDelayed({ view.loadUrl(url) }, 1000)
-        }
-
-        override fun onPageFinished(view: android.webkit.WebView, loaded: String?) {
-            if (failed) return
-            if (view.visibility == View.INVISIBLE) view.visibility = View.VISIBLE
-        }
-    }
-
     private fun fullScreen(byTurning: Boolean = false) {
         if (fullDialog != null) return
         val d = Dialog(h.act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -665,19 +626,7 @@ class PlayPanel(h: Host) : Panel(h) {
         // (the stream's video full screen, under the picture: see the Play tab's)
         val bigVideo = android.view.SurfaceView(h.act)
         showVideo(bigVideo) { true }
-        val page = url?.let { u ->
-            @android.annotation.SuppressLint("SetJavaScriptEnabled")
-            val w = android.webkit.WebView(h.act).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                settings.javaScriptEnabled = true
-                overlaySizes(settings)
-                isClickable = false
-                isFocusable = false
-                webViewClient = retryingPage(u)
-                loadUrl(u)
-            }
-            w
-        }
+        val page = url?.let { CoreTranslationViewer(h.act).apply { open(it) } }
         // (the controls over the picture: close and snapshot at one end, the state at the other; a tap on the
         // picture hides or shows them, and they hide by themselves after a few seconds)
         val dot = View(h.act).apply { layoutParams = LinearLayout.LayoutParams(k.dp(8), k.dp(8)) }

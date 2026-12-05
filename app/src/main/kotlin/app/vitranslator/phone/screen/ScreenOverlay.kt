@@ -1,24 +1,21 @@
 package app.vitranslator.phone.screen
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.input.InputManager
 import android.os.Build
+import android.view.Display
+import android.hardware.display.DisplayManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import app.vitranslator.phone.ui.CoreTranslationViewer
 import kotlin.math.roundToInt
 
 /** Displays the same local core viewer as Play, in a touch-through window. */
-@SuppressLint("SetJavaScriptEnabled")
-internal class ScreenOverlay(context: Context, url: String) {
+internal class ScreenOverlay private constructor(context: Context, url: String) {
     private val windows = context.getSystemService(WindowManager::class.java)
     private val container = FrameLayout(context).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -28,47 +25,10 @@ internal class ScreenOverlay(context: Context, url: String) {
     private var visible = false
     private var probing = true
     private var viewport: ScreenViewport? = null
-    private var closed = false
     private var contentWidth = 1
     private var contentHeight = 1
     private val marker = View(context).apply { setBackgroundColor(Color.rgb(255, 0, 213)) }
-    private val page = object : WebView(context) {
-        override fun onDraw(canvas: android.graphics.Canvas) {
-            android.os.Trace.beginSection("Phone Screen WebView draw")
-            try {
-                super.onDraw(canvas)
-            } finally {
-                android.os.Trace.endSection()
-            }
-        }
-    }.apply {
-        setBackgroundColor(Color.TRANSPARENT)
-        settings.javaScriptEnabled = true
-        settings.textZoom = 100
-        settings.minimumFontSize = 1
-        settings.minimumLogicalFontSize = 1
-        webViewClient = object : WebViewClient() {
-            private var failed = false
-
-            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                failed = false
-            }
-
-            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (!request.isForMainFrame) return
-                failed = true
-                loaded = false
-                updateVisibility()
-                view.postDelayed({ if (!closed) view.loadUrl(url) }, 1000)
-            }
-
-            override fun onPageFinished(view: WebView, url: String?) {
-                if (closed || failed) return
-                loaded = true
-                updateVisibility()
-            }
-        }
-    }
+    private val page = CoreTranslationViewer(context, traceDraw = true)
 
     private val params: WindowManager.LayoutParams
 
@@ -102,7 +62,10 @@ internal class ScreenOverlay(context: Context, url: String) {
             page.destroy()
             throw e
         }
-        page.loadUrl(url)
+        page.open(url) { ready ->
+            loaded = ready
+            updateVisibility()
+        }
     }
 
     fun fit(width: Int, height: Int, viewport: ScreenViewport? = null) {
@@ -150,7 +113,6 @@ internal class ScreenOverlay(context: Context, url: String) {
     }
 
     fun close() {
-        closed = true
         try {
             windows.removeViewImmediate(container)
         } catch (_: IllegalArgumentException) {
@@ -160,4 +122,15 @@ internal class ScreenOverlay(context: Context, url: String) {
             page.destroy()
         }
     }
+    companion object {
+        fun create(context: Context, url: String): ScreenOverlay {
+            val displays = context.getSystemService(DisplayManager::class.java)
+            val displayContext = context.createDisplayContext(checkNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY)))
+            val windowContext = if (Build.VERSION.SDK_INT >= 30) {
+                displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+            } else displayContext
+            return ScreenOverlay(windowContext, url)
+        }
+    }
+
 }

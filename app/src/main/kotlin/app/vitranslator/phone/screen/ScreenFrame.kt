@@ -1,6 +1,7 @@
 package app.vitranslator.phone.screen
 
 import app.vitranslator.phone.read.Frame
+import app.vitranslator.phone.read.Levels
 import app.vitranslator.phone.read.Snapshot
 import java.nio.ByteBuffer
 
@@ -22,6 +23,7 @@ internal class ScreenFrame(
     override val height: Int,
     left: Int = 0,
     top: Int = 0,
+    levels: Levels,
 ) : Frame, Snapshot {
     private val packed = ByteArray(width * height * 4)
 
@@ -37,6 +39,18 @@ internal class ScreenFrame(
         }
     }
 
+    // As on the console paths, apply the same levels on Reader's worker. A static task
+    // may repeat this snapshot, so keep its already-normalized pixels and measured range.
+    private val normalized by lazy {
+        levels.apply(packed, width, height)
+        levels.shown
+    }
+
     override fun snapshot(): Snapshot = this
-    override fun rgba(): ByteArray = packed
+    override fun rgba(): ByteArray {
+        levels()
+        return packed
+    }
+
+    override fun levels(): String = normalized
 }

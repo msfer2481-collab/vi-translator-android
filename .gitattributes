@@ -2,3 +2,5 @@
 *.bat text eol=crlf
 *.png binary
 *.jar binary
+
+native/patches/*.patch whitespace=-blank-at-eol,-blank-at-eof

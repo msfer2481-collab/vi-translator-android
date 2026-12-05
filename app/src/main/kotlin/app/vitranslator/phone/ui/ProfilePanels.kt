@@ -569,6 +569,12 @@ class PagesPanel(h: Host) : Panel(h) {
                     else -> emptyList()
                 }
                 readerField(k, cfg, keys)?.let { card.addView(it) }
+                Schema.obj("notice_display").optJSONObject(g.optString("id"))?.let { item ->
+                    val control = JSONObject(item.toString()).put("label", h.act.getString(R.string.notice_minimum_display))
+                    card.addView(k.item(control, { key -> cfg.num(key, item.optDouble("default")) }) { key, value ->
+                        cfg.put(key, value)
+                    })
+                }
             }
         }
         card.addView(k.button(T("Dialogue only")) {

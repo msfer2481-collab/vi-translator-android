@@ -42,6 +42,14 @@ done
 
 if [ -n "${VIT_CORE_DIR:-}" ]; then
   echo "== vi-translator-core from $VIT_CORE_DIR ($(git -C "$VIT_CORE_DIR" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+  # Keep the upstream checkout pinned and carry Android's shared-core changes with the app.
+  PATCH="$NATIVE/patches/notice-timing.patch"
+  if git -C "$VIT_CORE_DIR" apply --check "$PATCH" 2>/dev/null; then
+    git -C "$VIT_CORE_DIR" apply "$PATCH"
+  elif ! git -C "$VIT_CORE_DIR" apply --reverse --check "$PATCH"; then
+    echo "The shared core does not match $PATCH" >&2
+    exit 1
+  fi
   ARGS=()
   for ABI in $ABIS; do ARGS+=(-t "$ABI"); done
   # (its own target folder: the core's checkout may also be built for the desktop)
