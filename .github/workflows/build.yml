@@ -60,7 +60,7 @@ jobs:
 
       - name: Native libraries (cached by their sources)
         id: native-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: native/out
           key: native-${{ steps.chiaki.outputs.sha }}-${{ steps.chiaki.outputs.usb }}-${{ env.core_sha }}-${{ hashFiles('native/CMakeLists.txt', 'native/build.sh', 'native/jni/**', 'native/uvc/**', 'native/cmake/**', 'native/patches/**') }}
@@ -69,13 +69,34 @@ jobs:
         if: steps.native-cache.outputs.cache-hit != 'true'
         run: native/build.sh
 
+      - name: Save compiled native libraries
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: native/out
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
       - name: The core's Kotlin bindings in the repository match its library
         run: |
           git diff --exit-code -- app/src/main/kotlin/app/vitranslator/core/ || {
             echo "::error::app/src/main/kotlin/app/vitranslator/core/vi_translator_ffi.kt differs from the core's at native/core.ref: commit the copied file"; exit 1; }
 
       - name: Tests and the debug APK
-        run: ./gradlew --no-daemon testGithubDebugUnitTest testPlayDebugUnitTest assembleDebug lintGithubDebug lintPlayDebug -PrequireNative
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/gradle-build.log"
+          if ! ./gradlew --no-daemon --max-workers=4 testGithubDebugUnitTest testPlayDebugUnitTest assembleDebug lintGithubDebug lintPlayDebug -PrequireNative 2>&1 | tee "$log"; then
+            python3 - "$log" <<'PY'
+          import sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          errors = [line for line in lines if line.startswith("e:") or " FAILED" in line or " Error: " in line]
+          detail = "\n".join((errors + lines[-35:])[-60:])[-5000:]
+          detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=Gradle build failed::{detail}")
+          PY
+            exit 1
+          fi
 
       - name: Verify the installable APK
         run: |
