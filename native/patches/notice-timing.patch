@@ -31,7 +31,7 @@ index 74959ed..b73f941 100644
          self.source_crop = self.source_crop.and_then(clean_crop);
          self.overlay_crop = self.overlay_crop.and_then(clean_crop);
 diff --git a/src/engine.rs b/src/engine.rs
-index cdc8e17..a37c10b 100644
+index cdc8e17..a5e40c5 100644
 --- a/src/engine.rs
 +++ b/src/engine.rs
 @@ -28,6 +28,7 @@ use crate::{Paths, Sink, langs, pagescript, phrasebook, screens, speaker};
@@ -42,7 +42,7 @@ index cdc8e17..a37c10b 100644
  
  /// What the reading shares with the host and the other threads.
  #[derive(Clone)]
-@@ -947,6 +948,70 @@ pub struct AreaRead {
+@@ -947,6 +948,76 @@ pub struct AreaRead {
      pub sure: bool,
  }
  
@@ -92,6 +92,12 @@ index cdc8e17..a37c10b 100644
 +    [x as f64 / f.w as f64, y as f64 / f.h as f64, w as f64 / f.w as f64, h as f64 / f.h as f64]
 +}
 +
++/// Translucent boxes are mostly background. A few changed high-contrast samples on a fine grid
++/// can be new letters even when the average change over the entire box is small.
++fn same_notice_picture(before: &[u8], after: &[u8]) -> bool {
++    before.len() == after.len() && before.iter().zip(after).filter(|(a, b)| a.abs_diff(**b) > 40).take(6).count() < 6
++}
++
 +fn ask_notice(jobs: &mpsc::Sender<Job>, asked: &mut std::collections::HashSet<String>, seq_counter: &mut u64, en: &str) {
 +    if !en.is_empty() && asked.insert(en.to_string()) {
 +        *seq_counter += 1;
@@ -113,7 +119,7 @@ index cdc8e17..a37c10b 100644
  /// The reading's state from one pass to the next.
  struct ReadState {
      sizes: SizeLock,
-@@ -958,6 +1023,9 @@ struct ReadState {
+@@ -958,6 +1029,9 @@ struct ReadState {
      title_missing_since: Option<Instant>,
      // pause-menu text already sent to the translator (once per session)
      menu_asked: std::collections::HashSet<String>,
@@ -123,7 +129,7 @@ index cdc8e17..a37c10b 100644
      // Every state of a pause-menu tab seen so far (tab, picture of the menu area, its lines with
      // Arabic). Some pages alternate by themselves — the Settings controller diagram switches
      // between its "press" and "hold" labels every ~3 s — and a state seen before comes back at
-@@ -993,6 +1061,9 @@ impl ReadState {
+@@ -993,6 +1067,9 @@ impl ReadState {
              screen_checked: Instant::now() - Duration::from_secs(10),
              title_missing_since: None,
              menu_asked: std::collections::HashSet::new(),
@@ -133,7 +139,7 @@ index cdc8e17..a37c10b 100644
              menu_states: Vec::new(),
              last_lang: String::new(),
              screen_missing: false,
-@@ -1050,6 +1121,9 @@ impl Reader {
+@@ -1050,6 +1127,9 @@ impl Reader {
              mut screen_checked,
              mut title_missing_since,
              mut menu_asked,
@@ -143,7 +149,7 @@ index cdc8e17..a37c10b 100644
              mut menu_states,
              mut last_lang,
              mut screen_missing,
-@@ -1073,6 +1147,9 @@ impl Reader {
+@@ -1073,6 +1153,9 @@ impl Reader {
                      screen_checked,
                      title_missing_since,
                      menu_asked,
@@ -153,7 +159,7 @@ index cdc8e17..a37c10b 100644
                      menu_states,
                      last_lang,
                      screen_missing,
-@@ -1100,6 +1177,11 @@ impl Reader {
+@@ -1100,6 +1183,11 @@ impl Reader {
              *ctx.live.live_lang.lock().unwrap() = serde_json::json!({ "code": l.code, "rtl": l.rtl });
              ctx.memory.lock().unwrap().set_lang(&c.target_lang);
              menu_asked.clear();
@@ -165,7 +171,7 @@ index cdc8e17..a37c10b 100644
              menu_states.clear();
              {
                  let mut mc = ctx.live.menu_cache.lock().unwrap();
-@@ -1123,6 +1205,7 @@ impl Reader {
+@@ -1123,6 +1211,7 @@ impl Reader {
              menu_retry_at = Instant::now();
              for en in std::mem::take(&mut *ctx.live.menu_failed.lock().unwrap()) {
                  menu_asked.remove(&en);
@@ -173,7 +179,7 @@ index cdc8e17..a37c10b 100644
              }
          }
          screens::use_words_for(&c.game(), &c.target_lang);
-@@ -1138,6 +1221,10 @@ impl Reader {
+@@ -1138,6 +1227,10 @@ impl Reader {
              // (a stream from a console drops frames now and then: a gap shorter than the floor isn't the
              // game taking its text away)
              if since.elapsed() >= Duration::from_millis(clear_after_ms.max(DROPOUT_FLOOR_MS)) {
@@ -184,7 +190,7 @@ index cdc8e17..a37c10b 100644
                  if screen.is_some() {
                      hide_screen(&*ctx.sink, &ctx.live, &latest, &mut screen);
                  }
-@@ -1583,8 +1670,13 @@ impl Reader {
+@@ -1583,8 +1676,13 @@ impl Reader {
                      // phone in the hand — its chat stayed up over the menu. The pause menu puts the phone's away)
                      let pause_menu = screen.as_ref().is_some_and(|s| s.id == "gta6_pause");
                      if screen.is_some() {
@@ -198,7 +204,7 @@ index cdc8e17..a37c10b 100644
                      if pause_menu {
                          put_phone_away(ctx);
                      } else if c.phone_text() && std::env::var_os("VI_TRANSLATOR_PHONE_PIECES").is_none() {
-@@ -1615,6 +1707,14 @@ impl Reader {
+@@ -1615,6 +1713,14 @@ impl Reader {
                  // VI_TRANSLATOR_PHONE_PIECES=1 reads it the old way, to compare the two on the same phone)
                  let whole = c.phone_text() && std::env::var_os("VI_TRANSLATOR_PHONE_PIECES").is_none();
                  let phone_read = whole && phone_whole(ctx, &c, f, ocr);
@@ -213,7 +219,7 @@ index cdc8e17..a37c10b 100644
                  let found = if c.phone_text() && !whole {
                      crate::phone::find_screen(&f.rgba, f.w, f.h)
                          // (a short light part, a Snapmatic post's caption: a phone only with its buttons up)
-@@ -1654,6 +1754,9 @@ impl Reader {
+@@ -1654,6 +1760,9 @@ impl Reader {
                      None
                  };
                  let now = Instant::now();
@@ -223,7 +229,26 @@ index cdc8e17..a37c10b 100644
                  match found {
                      Some((scr, read)) => {
                          *ctx.live.phone_seen.lock().unwrap() = Some(now);
-@@ -1870,94 +1973,75 @@ impl Reader {
+@@ -1855,13 +1964,16 @@ impl Reader {
+                         // GTA VI's message bubble at the bottom right (see chat.rs): its translation in a
+                         // bubble like it, above it. Read again only when its box changes.
+                         let chat = if c.phone_bubble() && !phone_read { crate::chat::find_bubble(&f.rgba, f.w, f.h) } else { None };
++                        if chat.is_none() {
++                            *ctx.live.chat_read.lock().unwrap() = None;
++                        }
+                         let bubble = chat.and_then(|r| {
+                             let frac_r = screens::Rect { x: r.0 as f64 / f.w as f64, y: r.1 as f64 / f.h as f64, w: r.2 as f64 / f.w as f64, h: r.3 as f64 / f.h as f64 };
+-                            let sig = screens::region_sig(f, &frac_r);
++                            let sig = screens::content_sig_in(f, &frac_r);
+                             let mut memo = ctx.live.chat_read.lock().unwrap();
+                             let same = memo.as_ref().is_some_and(|(s, mr, _)| {
+                                 let near = mr.0.abs_diff(r.0) <= 12 && mr.1.abs_diff(r.1) <= 12 && mr.2.abs_diff(r.2) <= 12 && mr.3.abs_diff(r.3) <= 12;
+-                                near && s.iter().zip(&sig).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>() / (sig.len().max(1) as u32) < 6
++                                near && same_notice_picture(s, &sig)
+                             });
+                             if !same {
+                                 // (with the reader the player chose for it — PaddleOCR by default, where there is one: read once a
+@@ -1870,94 +1982,75 @@ impl Reader {
                              }
                              memo.as_ref().and_then(|m| m.2.clone()).map(|b| crate::chat::Bubble { rect: r, ..b })
                          });
@@ -380,7 +405,22 @@ index cdc8e17..a37c10b 100644
                              }
                          }
                      }
-@@ -1990,60 +2074,52 @@ impl Reader {
+@@ -1980,70 +2073,65 @@ impl Reader {
+             let help_on = c.game() == "gta6" && c.areas.iter().any(|a| a.id == "help" && a.enabled) && kept.is_none();
+             if let (true, Some(f), Some(ocr)) = (help_on, frame, ocr_now) {
+                 let zone = crate::helpbox::find(&f.rgba, f.w, f.h);
++                if zone.is_none() {
++                    *ctx.live.help_read.lock().unwrap() = None;
++                }
+                 let read = zone.and_then(|z| {
+                     let fr = screens::Rect { x: z.0 as f64 / f.w as f64, y: z.1 as f64 / f.h as f64, w: z.2 as f64 / f.w as f64, h: z.3 as f64 / f.h as f64 };
+-                    let sig = screens::region_sig(f, &fr);
++                    let sig = screens::content_sig_in(f, &fr);
+                     let mut memo = ctx.live.help_read.lock().unwrap();
+-                    let same = memo.as_ref().is_some_and(|(s, _)| s.len() == sig.len() && s.iter().zip(&sig).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>() / (sig.len().max(1) as u32) < 6);
++                    let same = memo.as_ref().is_some_and(|(s, _)| same_notice_picture(s, &sig));
+                     if !same {
+                         *memo = Some((sig, crate::helpbox::read(ocr.reader(c.reader_paddle("area:help")), &f.rgba, f.w, f.h, z)));
                      }
                      memo.as_ref().and_then(|m| m.1.clone())
                  });
@@ -480,7 +520,7 @@ index cdc8e17..a37c10b 100644
                  put_help_away(ctx);
              }
              for area_cfg in c.areas.iter().filter(|a| a.enabled && kept.as_ref().is_none_or(|k| k.contains(&a.id))) {
-@@ -2905,9 +2981,6 @@ static PHONE_READ: Mutex<Option<PhoneRead>> = Mutex::new(None);
+@@ -2905,9 +2993,6 @@ static PHONE_READ: Mutex<Option<PhoneRead>> = Mutex::new(None);
  /// hand sways the phone: its translation doesn't move). True when a phone is up — one with text on it, and
  /// its buttons at the bottom right read now or a moment ago (a light doorway has none; the phone behind the
  /// pause menu is a blur).
@@ -490,7 +530,7 @@ index cdc8e17..a37c10b 100644
  /// The help box's translation off the screen now (a page up, or it's switched off).
  fn put_help_away(ctx: &Context) {
      let mut up = ctx.live.help.lock().unwrap();
-@@ -3104,32 +3177,54 @@ fn phone_whole(ctx: &Context, c: &Config, f: &FrameData, ocr: &Ocr) -> bool {
+@@ -3104,32 +3189,54 @@ fn phone_whole(ctx: &Context, c: &Config, f: &FrameData, ocr: &Ocr) -> bool {
      true
  }
  
@@ -551,21 +591,21 @@ index cdc8e17..a37c10b 100644
 -            }
 +        for job in jobs.try_iter() {
 +            queue.push(job);
++        }
++        let Some(job) = queue.pop() else { continue };
++        let auxiliary = matches!(job.area.as_str(), MENU_TEXT | NOTICE_TEXT);
++        if !auxiliary && latest.lock().unwrap().get(&job.area).copied() != Some(job.seq) {
++            continue;
          }
 -        let Some(job) = lines_q.pop_front().or_else(|| menu_q.pop_back()) else { continue };
 -        // Skip text that was already replaced on screen while we were busy. (Pause-menu lines
 -        // aren't an area: each is translated once and kept, so never skip those.)
 -        if job.area != MENU_TEXT && latest.lock().unwrap().get(&job.area).copied() != Some(job.seq) {
-+        let Some(job) = queue.pop() else { continue };
-+        let auxiliary = matches!(job.area.as_str(), MENU_TEXT | NOTICE_TEXT);
-+        if !auxiliary && latest.lock().unwrap().get(&job.area).copied() != Some(job.seq) {
-+            continue;
-+        }
 +        if job.area == NOTICE_TEXT && shared.menu_cache.lock().unwrap().map.contains_key(&job.en) {
              continue;
          }
          let c = cfg.lock().unwrap().clone();
-@@ -3173,7 +3268,7 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs:
+@@ -3173,7 +3280,7 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs:
          let hit_from = if hit { "memory" } else { "" };
          // time from the English line appearing to its Arabic being ready
          let ready_ms = job.en_start.elapsed().as_secs_f64() * 1000.0;
@@ -574,7 +614,7 @@ index cdc8e17..a37c10b 100644
              perf_note(PerfKind::Ready, ready_ms);
          }
          let mem_note = {
-@@ -3184,7 +3279,7 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs:
+@@ -3184,7 +3291,7 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs:
              Some(if hit { format!("{hit_from} hit · ready {ready_ms:.0} ms after the English") } else { format!("ready {ready_ms:.0} ms after the English · saved to memory") })
          };
          // pause-menu text: keep it for the menu page (it appears on the next read)
@@ -583,7 +623,7 @@ index cdc8e17..a37c10b 100644
              let ar: String = result.as_ref().map(|segs| segs.iter().map(|s| s.0.as_str()).collect()).unwrap_or_default();
              let mut mc = shared.menu_cache.lock().unwrap();
              // (asked in another language than the one in use now: the menu asks again in this one)
-@@ -4171,3 +4266,69 @@ fn drop_frame_letters(mut words: Vec<ocr::Word>) -> Vec<ocr::Word> {
+@@ -4171,3 +4278,78 @@ fn drop_frame_letters(mut words: Vec<ocr::Word>) -> Vec<ocr::Word> {
      words
  }
  
@@ -641,6 +681,15 @@ index cdc8e17..a37c10b 100644
 +            std::iter::from_fn(|| q.pop()).map(|j| j.en).collect::<Vec<_>>(),
 +            ["Dialogue", "Message", "Help", "New tab", "Older tab"],
 +        );
++    }
++
++    #[test]
++    fn new_letters_change_the_signature_even_when_most_of_the_box_is_unchanged() {
++        let before = vec![220; 2048];
++        let mut after = before.clone();
++        for value in &mut after[300..306] { *value = 25; }
++        assert!(!same_notice_picture(&before, &after));
++        assert!(same_notice_picture(&before, &vec![225; 2048]));
 +    }
 +
 +    #[test]
